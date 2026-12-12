@@ -1,0 +1,214 @@
+package proto
+
+import "time"
+
+// AgentKind is layer 3 of the five-layer model.
+type AgentKind string
+
+const (
+	AgentClaudeCode      AgentKind = "claude_code"
+	AgentCodex           AgentKind = "codex"
+	AgentZcode           AgentKind = "zcode"
+	AgentDeepSeekHarness AgentKind = "deepseek_harness"
+	AgentPTY             AgentKind = "pty"
+)
+
+// Autonomy is the per-session autonomy level.
+type Autonomy string
+
+const (
+	AutonomyFullAuto Autonomy = "full_auto" // run to completion, auto-approve within policy
+	AutonomyGated    Autonomy = "gated"     // pause at approvals, surface in inbox
+)
+
+// DefaultAutonomy applies when nothing in the override chain sets one.
+const DefaultAutonomy = AutonomyGated
+
+// ResolveAutonomy applies session > goal group > project > default, capped by node policy.
+func ResolveAutonomy(session, goal, project, nodeMax Autonomy) Autonomy {
+	a := DefaultAutonomy
+	for _, c := range []Autonomy{project, goal, session} {
+		if c != "" {
+			a = c
+		}
+	}
+	if nodeMax == AutonomyGated {
+		a = AutonomyGated
+	}
+	return a
+}
+
+type SessionOrigin string
+
+const (
+	OriginManaged  SessionOrigin = "managed"
+	OriginObserved SessionOrigin = "observed"
+)
+
+type WorkdirMode string
+
+const (
+	WorkdirInPlace  WorkdirMode = "in_place"
+	WorkdirWorktree WorkdirMode = "worktree" // external dir under daemon data dir
+)
+
+// Node is a managed machine.
+type Node struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Hostname      string            `json:"hostname"`
+	OS            string            `json:"os"` // linux | darwin | windows
+	Arch          string            `json:"arch"`
+	PublicKey     string            `json:"public_key"` // base64url ed25519
+	DaemonVersion string            `json:"daemon_version"`
+	ProtoVersion  int               `json:"proto_version"`
+	Labels        map[string]string `json:"labels,omitempty"`
+	AdminState    NodeAdminState    `json:"admin_state"`
+	Presence      NodePresence      `json:"presence"`
+	LastSeenAt    *time.Time        `json:"last_seen_at,omitempty"`
+	Resources     *Resources        `json:"resources,omitempty"`
+	Agents        []AgentInstall    `json:"agents,omitempty"`
+	Capabilities  []Capability      `json:"capabilities,omitempty"`
+	EnrolledAt    time.Time         `json:"enrolled_at"`
+}
+
+type Resources struct {
+	CPUs     int     `json:"cpus"`
+	Load1    float64 `json:"load1"`
+	MemTotal uint64  `json:"mem_total"`
+	MemFree  uint64  `json:"mem_free"`
+	DiskFree uint64  `json:"disk_free"`
+}
+
+// AgentInstall is an agent detected on a node.
+type AgentInstall struct {
+	Kind     AgentKind `json:"kind"`
+	Version  string    `json:"version"`
+	Path     string    `json:"path"`
+	LoggedIn *bool     `json:"logged_in,omitempty"` // nil = unknown
+}
+
+type MachineGroup struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	NodeIDs     []string `json:"node_ids"`
+}
+
+type GoalGroup struct {
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Description     string    `json:"description,omitempty"`
+	DefaultAutonomy Autonomy  `json:"default_autonomy,omitempty"`
+	Archived        bool      `json:"archived"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+type Project struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	VCSRemote       string   `json:"vcs_remote,omitempty"` // normalized; identity key when present
+	DefaultBranch   string   `json:"default_branch,omitempty"`
+	DefaultAutonomy Autonomy `json:"default_autonomy,omitempty"`
+}
+
+type ProjectLocation struct {
+	ProjectID  string `json:"project_id,omitempty"`
+	NodeID     string `json:"node_id,omitempty"`
+	Path       string `json:"path"`
+	VCSRemote  string `json:"vcs_remote,omitempty"`
+	Discovered bool   `json:"discovered"`
+}
+
+type Usage struct {
+	InputTokens  int64   `json:"input_tokens"`
+	OutputTokens int64   `json:"output_tokens"`
+	CostUSD      float64 `json:"cost_usd,omitempty"`
+}
+
+type Worktree struct {
+	Path   string `json:"path"`
+	Branch string `json:"branch"`
+}
+
+// Session is layer 5.
+type Session struct {
+	ID              string        `json:"id"`
+	NodeID          string        `json:"node_id"`
+	ProjectID       string        `json:"project_id"`
+	AgentKind       AgentKind     `json:"agent_kind"`
+	GoalGroupID     string        `json:"goal_group_id,omitempty"`
+	DispatchID      string        `json:"dispatch_id,omitempty"`
+	Origin          SessionOrigin `json:"origin"`
+	Title           string        `json:"title"`
+	State           SessionState  `json:"state"`
+	StateVersion    uint64        `json:"state_version"`
+	Autonomy        Autonomy      `json:"autonomy"`
+	NativeSessionID string        `json:"native_session_id,omitempty"`
+	Workdir         string        `json:"workdir,omitempty"`
+	Worktree        *Worktree     `json:"worktree,omitempty"`
+	LastTurnOutcome TurnOutcome   `json:"last_turn_outcome,omitempty"`
+	Summary         string        `json:"summary,omitempty"`
+	Unread          bool          `json:"unread"`
+	Usage           *Usage        `json:"usage,omitempty"`
+	CreatedAt       time.Time     `json:"created_at"`
+	UpdatedAt       time.Time     `json:"updated_at"`
+}
+
+// Attention is derived, never stored.
+func (s Session) Attention() Attention { return AttentionOf(s.State) }
+
+type Turn struct {
+	ID        string      `json:"id"`
+	SessionID string      `json:"session_id"`
+	Index     int         `json:"index"`
+	CommandID string      `json:"command_id,omitempty"`
+	Input     string      `json:"input"`
+	StartedAt *time.Time  `json:"started_at,omitempty"`
+	EndedAt   *time.Time  `json:"ended_at,omitempty"`
+	Outcome   TurnOutcome `json:"outcome,omitempty"`
+	Summary   string      `json:"summary,omitempty"`
+}
+
+// TargetSelector: union within each list, intersection across non-empty fields.
+type TargetSelector struct {
+	NodeIDs         []string          `json:"node_ids,omitempty"`
+	MachineGroupIDs []string          `json:"machine_group_ids,omitempty"`
+	Labels          map[string]string `json:"labels,omitempty"`
+	AgentKind       AgentKind         `json:"agent_kind"`
+	ProjectID       string            `json:"project_id"`
+	MaxNodes        int               `json:"max_nodes,omitempty"`
+}
+
+type Dispatch struct {
+	ID          string         `json:"id"`
+	Instruction string         `json:"instruction"`
+	Target      TargetSelector `json:"target"`
+	Autonomy    Autonomy       `json:"autonomy,omitempty"`
+	WorkdirMode WorkdirMode    `json:"workdir_mode,omitempty"`
+	GoalGroupID string         `json:"goal_group_id,omitempty"`
+	CreatedBy   string         `json:"created_by"`
+	CreatedAt   time.Time      `json:"created_at"`
+}
+
+type Approval struct {
+	ID        string         `json:"id"`
+	SessionID string         `json:"session_id"`
+	TurnID    string         `json:"turn_id,omitempty"`
+	Tool      string         `json:"tool"`
+	Summary   string         `json:"summary"`
+	Detail    string         `json:"detail,omitempty"`
+	State     ApprovalState  `json:"state"`
+	DecidedBy DecisionSource `json:"decided_by,omitempty"`
+	DecidedAt *time.Time     `json:"decided_at,omitempty"`
+	CreatedAt time.Time      `json:"created_at"`
+}
+
+// ObservedSession is a native session found by passive observation.
+type ObservedSession struct {
+	NativeSessionID string    `json:"native_session_id"`
+	AgentKind       AgentKind `json:"agent_kind"`
+	Workdir         string    `json:"workdir"`
+	Title           string    `json:"title"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}

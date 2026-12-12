@@ -1,0 +1,47 @@
+// Package proto is the single source of truth for agent-fleet: wire envelope,
+// node<->hub messages, GUI API types, domain entities, enums and state machines.
+//
+// Rules for changing this package (see docs/protocol.md §1):
+//   - New fields must be optional (omitempty) and ignorable by old peers.
+//   - New optional message types / enum values must be gated by a Capability.
+//   - Removing or re-purposing anything requires bumping ProtocolVersion.
+//   - State machine edits must be followed by `go run ./cmd/fsmdoc` so that
+//     docs/state-machines.md stays in sync (enforced by TestStateMachineDocsInSync).
+package proto
+
+// ProtocolVersion is the wire major version carried in every Envelope.V.
+const ProtocolVersion = 1
+
+// Supported protocol range of this build.
+const (
+	ProtocolMin = 1
+	ProtocolMax = 1
+)
+
+// Capability names exchanged during handshake for minor feature negotiation.
+type Capability string
+
+const (
+	CapRPCGitDiff      Capability = "rpc.git_diff"
+	CapRPCFsList       Capability = "rpc.fs_list"
+	CapRPCTranscript   Capability = "rpc.transcript"
+	CapTermAttach      Capability = "term.attach"
+	CapSessionAdopt    Capability = "cmd.session_adopt"
+	CapSelfUpgrade     Capability = "cmd.node_upgrade"
+	CapObserveSessions Capability = "evt.session_discovered"
+	CapGitSummary      Capability = "evt.git_summary"
+)
+
+// Defaults shared by hub and daemon.
+const (
+	DefaultHeartbeatSec  = 20
+	HeartbeatMissLimit   = 3
+	HandshakeTimeoutSec  = 10
+	AckMaxDelayMillis    = 200
+	AckMaxPending        = 64
+	MaxFrameBytes        = 1 << 20
+	OutboxBatchMax       = 256
+	DefaultRPCTimeoutSec = 15
+	DefaultEnrollTTLSec  = 3600
+	SyncRetentionDays    = 30
+)

@@ -1,0 +1,125 @@
+package daemon
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"time"
+
+	"agentfleet/proto"
+)
+
+// Config is daemon.json, written at enrollment.
+type Config struct {
+	HubURL       string `json:"hub_url"`
+	NodeID       string `json:"node_id"`
+	HeartbeatSec int    `json:"heartbeat_sec"`
+	Observe      bool   `json:"observe"` // passively discover local agent sessions
+}
+
+// Policy is policy.json: local hard limits the hub cannot override (ADR D8).
+type Policy struct {
+	AllowedProjectRoots []string          `json:"allowed_project_roots"` // empty = home dir only
+	AllowedAgents       []proto.AgentKind `json:"allowed_agents"`        // empty = all detected
+	MaxAutonomy         proto.Autonomy    `json:"max_autonomy"`          // default full_auto
+	AllowTerminal       bool              `json:"allow_terminal"`
+	MaxConcurrent       int               `json:"max_concurrent_sessions"`
+}
+
+func (p Policy) AgentAllowed(k proto.AgentKind) bool {
+	if len(p.AllowedAgents) == 0 {
+		return true
+	}
+	for _, a := range p.AllowedAgents {
+		if a == k {
+			return true
+		}
+	}
+	return false
+}
+
+func loadJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+// writeFileAtomic writes via temp file + rename so readers never see partial data.
+func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func LoadConfig(p Paths) (Config, error) {
+	var c Config
+	err := loadJSON(p.DaemonConfig(), &c)
+	if c.HeartbeatSec == 0 {
+		c.HeartbeatSec = proto.DefaultHeartbeatSec
+	}
+	return c, err
+}
+
+func LoadPolicy(p Paths) (Policy, error) {
+	pol := Policy{MaxAutonomy: proto.AutonomyFullAuto}
+	err := loadJSON(p.Policy(), &pol)
+	if errors.Is(err, os.ErrNotExist) {
+		return pol, nil
+	}
+	return pol, err
+}
+
+// Identity is the node's Ed25519 key.
+type Identity struct{ priv ed25519.PrivateKey }
+
+// LoadOrCreateIdentity reads node.key or creates one (0600).
+func LoadOrCreateIdentity(p Paths) (*Identity, error) {
+	if b, err := os.ReadFile(p.NodeKey()); err == nil {
+		seed, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(string(b)))
+		if err != nil || len(seed) != ed25519.SeedSize {
+			return nil, errors.New("node.key is corrupt")
+		}
+		return &Identity{priv: ed25519.NewKeyFromSeed(seed)}, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	enc := base64.RawURLEncoding.EncodeToString(priv.Seed())
+	if err := writeFileAtomic(p.NodeKey(), []byte(enc), 0o600); err != nil {
+		return nil, err
+	}
+	return &Identity{priv: priv}, nil
+}
+
+func (i *Identity) PublicKey() string {
+	return base64.RawURLEncoding.EncodeToString(i.priv.Public().(ed25519.PublicKey))
+}
+
+// SignChallenge produces hello.auth.sig (docs/protocol.md §3).
+func (i *Identity) SignChallenge(nonce, nodeID string, hubTime time.Time) string {
+	return base64.RawURLEncoding.EncodeToString(ed25519.Sign(i.priv, proto.AuthSigningPayload(nonce, nodeID, hubTime)))
+}
+
+// VerifyChallenge is used by the hub; lives here to keep sign/verify adjacent.
+func VerifyChallenge(pubKey, sig, nonce, nodeID string, hubTime time.Time) bool {
+	pk, err := base64.RawURLEncoding.DecodeString(pubKey)
+	if err != nil || len(pk) != ed25519.PublicKeySize {
+		return false
+	}
+	s, err := base64.RawURLEncoding.DecodeString(sig)
+	if err != nil {
+		return false
+	}
+	return ed25519.Verify(pk, proto.AuthSigningPayload(nonce, nodeID, hubTime), s)
+}

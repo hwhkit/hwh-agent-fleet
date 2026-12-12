@@ -1,0 +1,216 @@
+# 协议规范 v1
+
+Go 定义见 `proto/`。本规范中 **必须 / 应当 / 可以** 对应 RFC 2119 的 MUST / SHOULD / MAY。
+
+两条链路：
+
+| 链路 | 传输 | 端点 |
+|---|---|---|
+| Node ↔ Hub | WSS（文本帧，每帧一个 JSON 信封） | `GET /v1/node/connect` |
+| GUI ↔ Hub | HTTPS REST + WSS 推送 | `/v1/api/*`、`GET /v1/api/stream` |
+| 纳管 | HTTPS | `POST /v1/enroll` |
+
+---
+
+## 1. 版本与兼容
+
+- **协议主版本** `v`（当前 `1`）写在每个信封里。主版本不同 → Hub 以 `hello.reject{code: proto_unsupported}` 拒绝。Hub 可同时支持 `[proto_min, proto_max]`。
+- **次要演进靠能力协商**：握手时双方交换 `capabilities[]`（如 `rpc.git_diff`、`term.attach`、`cmd.session_adopt`）。发送方**只能**发送对方声明过能力的可选消息/枚举值。
+- 接收方**必须**忽略未知字段；对未知 `type` **必须**忽略并记录，但不断开连接；对可靠流中未知的 `kind`，节点**必须**以 `command.rejected{code: unsupported}` 回应，以免 Command 永远挂起。
+- 新增字段必须可选；删除/改语义必须升主版本。
+
+## 2. 信封（Envelope）
+
+```json
+{
+  "v": 1,
+  "type": "cmd",
+  "id": "0193a5c2e1f07c3a9b1d2e3f4a5b6c7d",
+  "ts": "2026-12-12T08:00:00.123Z",
+  "seq": 42,
+  "ack": 17,
+  "corr": "",
+  "payload": { }
+}
+```
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `v` | 是 | 协议主版本 |
+| `type` | 是 | 消息类型，见 §4 |
+| `id` | 是 | 消息唯一 ID（UUIDv7 hex），用于日志与去重 |
+| `ts` | 是 | 发送方时间 |
+| `seq` | 可靠消息必填 | 发送方**可靠流**序号，从 1 开始，每个方向独立、按节点独立、永不复用 |
+| `ack` | 可选 | 捎带确认：已**持久化**接收的对方可靠流最高**连续**序号 |
+| `corr` | RPC 必填 | 请求/响应关联 ID |
+| `payload` | 视类型 | 类型相关载荷 |
+
+单帧上限 1 MiB；超出的内容走分块（`chunk`）或 RPC 拉取。
+
+## 3. 连接与握手
+
+```mermaid
+sequenceDiagram
+  participant D as Daemon
+  participant H as Hub
+  D->>H: WSS GET /v1/node/connect<br/>X-Fleet-Node: node_… / X-Fleet-Proto: 1
+  H->>D: hello.challenge {nonce, hub_time, proto_min, proto_max}
+  D->>H: hello.auth {node_id, sig, daemon_version, proto, capabilities, last_cseq, inventory}
+  alt 通过
+    H->>D: hello.ok {resume_eseq, capabilities, heartbeat_sec, config}
+    D->>H: 补发发件箱中 eseq > resume_eseq 的事件
+    H->>D: 补发 cseq > last_cseq 的未完结指令
+  else 拒绝
+    H->>D: hello.reject {code, message, retry_after_sec?}
+    H--xD: close
+  end
+```
+
+- 签名：`sig = Ed25519.Sign(node_key, "agent-fleet/v1/auth\n" + nonce + "\n" + node_id + "\n" + hub_time)`，base64url 无填充。
+- `nonce` 32 字节随机，一次性，10 秒内有效。
+- 握手须在 10 秒内完成，否则 Hub 关闭连接。
+- 同一 `node_id` 的新连接鉴权成功后，Hub **必须**关闭旧连接（close code 4001 `superseded`）。
+- `hello.reject.code`：`proto_unsupported`、`unknown_node`、`bad_signature`、`revoked`（daemon 收到后**必须**停止重连）、`rate_limited`、`internal`。
+
+**心跳**：任一方每 `heartbeat_sec`（默认 20）发 `ping`，对方回 `pong`；连续 3 个周期无任何入站帧 → 视为断开。Hub 据此将节点 `presence` 置为 `offline`。
+
+**重连退避**：指数退避 1s → 60s 封顶，±20% 抖动；`rate_limited` 时遵守 `retry_after_sec`。
+
+## 4. 消息类型
+
+### 4.1 分类
+
+| 类别 | `type` | 方向 | 投递语义 |
+|---|---|---|---|
+| 握手 | `hello.challenge` `hello.auth` `hello.ok` `hello.reject` | 双向 | 一次性 |
+| 心跳 | `ping` `pong` | 双向 | 尽力而为 |
+| **可靠指令流** | `cmd` | Hub→Node | at-least-once，按 `seq` 有序，节点按 `command_id` 幂等 |
+| **可靠事件流** | `evt` | Node→Hub | at-least-once，按 `seq` 有序，Hub 按 `event_id` 幂等 |
+| 纯确认 | `ack` | 双向 | 无载荷，只携带 `ack` 字段（无数据可捎带时使用） |
+| RPC | `rpc.req` `rpc.res` | Hub→Node 请求 | 仅在线可用，有超时，不排队 |
+| 实时流 | `term.open` `term.data` `term.input` `term.resize` `term.close` `metrics` | 双向 | 尽力而为，不落库 |
+
+### 4.2 可靠流规则（核心）
+
+**Hub → Node（指令流，`cseq`）**
+
+1. Hub 创建 Command 时在同一事务里分配该节点的下一个 `cseq` 并落库（状态 `queued`）。
+2. 节点在线时立即发送；离线时保持 `queued`。
+3. 节点收到后**先持久化**（`inbox.json` 记录 `last_cseq` 与指令内容），再回 `ack`。Hub 收到 `ack ≥ cseq` → Command `queued → delivered`。
+4. 节点收到 `seq ≤ last_cseq` 的重复指令：直接再次 `ack`，不重复执行。
+5. 节点收到 `seq > last_cseq + 1`（出现缺口）：丢弃并回当前 `ack`；Hub 收到落后的 ack 时从 `ack+1` 重发。
+6. 已过 `deadline` 的 `queued` 指令由 Hub 置为 `expired`，不再发送其原始内容（空洞处理见下）。
+
+> **空洞处理**：被取消/过期的指令仍占用 `cseq`。Hub 以 `kind = noop` 的 Command 填补（载荷说明原因），节点照常 ack，保证序列连续。实现简单且无需额外消息类型。
+
+**Node → Hub（事件流，`eseq`）**
+
+1. daemon 产生事件时先追加到本地发件箱（分段 JSONL，`fsync` 后）再发送。
+2. Hub 在**同一事务**里写入 `events` 表并推进 `nodes.last_eseq`，然后 `ack`。
+3. 重复（`event_id` 已存在或 `seq ≤ last_eseq`）→ 直接 ack。
+4. 缺口 → 丢弃并回当前 ack，daemon 从 `ack+1` 重发。
+5. daemon 收到 ack 后可截断发件箱；发件箱上限默认 512 MiB，超限时丢弃最旧的 `session.message` 类低优先级事件并插入一条 `outbox.dropped{from,to}`，**状态类事件永不丢弃**。
+
+**确认时机**：收到可靠消息后 ≤ 200ms 或累计 64 条时必须发送确认（可捎带在任意出站帧的 `ack` 字段）。
+
+### 4.3 指令（`cmd.payload`）
+
+```json
+{ "command_id": "cmd_…", "kind": "session.start", "session_id": "sess_…", "deadline": "…", "body": { } }
+```
+
+| `kind` | `body` | 节点处理 |
+|---|---|---|
+| `session.start` | `{agent_kind, project{id,vcs_remote,path?}, workdir_mode(in_place\|worktree), instruction, autonomy, native_resume_id?, env_allow[]}` | 校验 policy → 启动 runner → 首回合 |
+| `session.send` | `{turn_id, text}` | 追加指令：会话须为 `idle`/`awaiting_input`/`failed` |
+| `session.interrupt` | `{}` | 中断当前回合 → `idle(outcome=interrupted)` |
+| `session.stop` | `{}` | 结束会话并释放 runner → `stopped` |
+| `session.resume` | `{}` | 对 `lost` 会话用原生 resume 重新拉起 |
+| `session.adopt` | `{native_session_id, agent_kind, workdir}` | 把被动观测的会话转为托管 |
+| `approval.decide` | `{approval_id, decision(approve\|deny), note?}` | 回传给 Agent |
+| `node.configure` | `{labels?, heartbeat_sec?, observe?}` | 热更新（受 policy 封顶） |
+| `node.upgrade` | `{version, url, sha256, signature}` | 进入 Upgrade 状态机 |
+| `noop` | `{reason}` | 仅确认 |
+
+### 4.4 事件（`evt.payload`）
+
+```json
+{ "event_id": "evt_…", "kind": "session.state", "session_id": "sess_…", "command_id": "", "at": "…", "body": { } }
+```
+
+| `kind` | `body` | Hub 处理 |
+|---|---|---|
+| `command.accepted` | `{}` | Command → `accepted` |
+| `command.rejected` | `{code, message}` | Command → `rejected`；相关 Session → `failed` |
+| `command.completed` | `{result?}` | Command → `completed` |
+| `command.failed` | `{code, message}` | Command → `failed` |
+| `session.state` | `{state, prev, version, outcome?, reason?}` | 校验迁移后更新 Session（见 §6） |
+| `session.discovered` | `{native_session_id, agent_kind, workdir, title, updated_at}` | 建立/更新 `origin=observed` 会话 |
+| `turn.started` | `{turn_id, index}` | 新建 Turn |
+| `turn.completed` | `{turn_id, outcome, summary, native_session_id?, usage?}` | 结束 Turn，更新摘要、`unread=true` |
+| `session.message` | `{turn_id, role(user\|assistant\|tool\|system), text, tool?, truncated}` | 存档，用于详情抽屉 |
+| `plan.update` | `{items[{text,status(pending\|in_progress\|done)}]}` | 结构化进度 |
+| `approval.requested` | `{approval_id, turn_id, tool, summary, detail}` | 新建 Approval(pending) |
+| `approval.resolved` | `{approval_id, state, decided_by}` | 节点侧自动批准/超时 |
+| `git.summary` | `{branch, head, ahead, behind, dirty_files, insertions, deletions}` | 详情抽屉“Git 变更” |
+| `node.inventory` | `{agents[AgentInstall], projects[ProjectLocation], resources}` | 刷新节点能力 |
+| `node.upgrade` | `{state, version, error?}` | Upgrade 状态机 |
+| `outbox.dropped` | `{from_seq, to_seq, count}` | 记录数据缺失 |
+
+### 4.5 RPC
+
+`rpc.req{method, params}` / `rpc.res{result? , error?{code,message}}`，`corr` 关联，默认超时 15s。v1 方法：`git.diff{session_id, path?}`、`fs.list{session_id, path}`、`session.transcript{session_id, before_turn?, limit}`、`node.probe{}`。节点离线时 Hub API 直接返回 `503 node_offline`。
+
+## 5. GUI ↔ Hub API
+
+鉴权：`Authorization: Bearer <operator token>`。所有写操作支持 `Idempotency-Key`（24 小时内重复请求返回首次结果）。
+
+### 5.1 资源
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/v1/api/snapshot` | 全量快照 + `hub_seq`（首次打开或游标过期时） |
+| GET | `/v1/api/sync?after=<hub_seq>&limit=500` | 增量变更流 `{changes[], next, has_more}`；游标早于保留窗口 → `410 cursor_expired` |
+| GET(WS) | `/v1/api/stream?after=<hub_seq>` | 先补发再实时推送同样的 Change |
+| GET | `/v1/api/nodes` `/machine-groups` `/goal-groups` `/projects` | 列表 |
+| GET | `/v1/api/sessions?goal=&mgrp=&node=&agent=&project=&state=&attention=&unread=` | 多维筛选 |
+| GET | `/v1/api/sessions/{id}` `/sessions/{id}/turns` `/sessions/{id}/messages?turn=` | 详情 |
+| GET | `/v1/api/inbox` | 按注意力分桶的计数与列表 |
+| POST | `/v1/api/dispatches` | 派发：`{id?, instruction, target, autonomy?, goal_group_id?, workdir_mode?}` |
+| POST | `/v1/api/sessions/{id}/messages` | 追加指令 |
+| POST | `/v1/api/sessions/{id}/interrupt` `/stop` `/resume` `/adopt` `/read` | 控制 |
+| POST | `/v1/api/approvals/{id}/decision` | `{decision, note?}` |
+| POST/PATCH/DELETE | `/v1/api/machine-groups` `/goal-groups` `/projects` `/nodes/{id}` | 配置管理（含 cordon / revoke） |
+| POST | `/v1/api/enroll-tokens` | 生成纳管令牌与一键安装命令 |
+| GET | `/v1/api/nodes/{id}/rpc/{method}` | RPC 代理（git diff 等） |
+
+### 5.2 错误格式
+
+```json
+{ "error": { "code": "invalid_transition", "message": "session is stopped", "details": {} } }
+```
+
+错误码（`proto.ErrorCode`）：`bad_request`、`unauthorized`、`forbidden`、`not_found`、`conflict`、`invalid_transition`、`node_offline`、`cursor_expired`、`policy_denied`、`unsupported`、`rate_limited`、`internal`。
+
+### 5.3 同步语义
+
+- 每个实体变更在同一事务内写入 `changes(hub_seq, entity, entity_id, op, data)`；`data` 是变更后的完整快照（不是 diff），GUI 用 upsert 覆盖本地缓存即可。
+- GUI 本地持久化游标与缓存（IndexedDB）；冷启动 = 读本地缓存 → `sync?after=cursor` → 打开 `stream`。
+- 保留窗口默认 30 天；同一实体的旧 Change 可压缩，只保留最新一条。
+
+## 6. 状态权威与冲突规则
+
+| 状态 | 权威方 | 规则 |
+|---|---|---|
+| Command | Hub（基于节点的 ack / 事件推进） | 只能按状态机迁移；非法迁移的事件被记录为异常并忽略 |
+| Session `pending` 及取消 | Hub | 节点接受前用户 stop → Hub 直接 `pending → stopped` 并以 `noop` 替换未送达指令 |
+| Session 其余状态 | Node | 节点上报带 `version`（单调）；Hub 丢弃 `version` 不大于当前的上报；迁移非法时**仍采纳节点状态**并记录 `anomaly`（节点是执行事实） |
+| Approval | 先到先得 | 用户决定与节点超时/自动批准竞争时，以 Hub 先落库者为准；后到者返回 `409 conflict` |
+
+## 7. 纳管（Enrollment）
+
+1. 操作员 `POST /v1/api/enroll-tokens {machine_group_ids, labels, ttl}` → `{token, install_command}`。
+2. 目标机执行一键脚本：下载 daemon → `fleet-daemon enroll --hub https://… --token …`。
+3. daemon 本地生成 Ed25519 密钥 → `POST /v1/enroll {token, public_key, hostname, os, arch, daemon_version}` → `{node_id, hub_url, heartbeat_sec}`。
+4. 写入 `daemon.json` 与 `node.key` → 安装用户态自启动 → 首次连接。
+5. 令牌一次性；Hub 只保存其 SHA-256。

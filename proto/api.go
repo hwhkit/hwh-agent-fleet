@@ -1,0 +1,192 @@
+package proto
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// ===== Errors (docs/protocol.md §5.2) =====
+
+type ErrorCode string
+
+const (
+	ErrBadRequest        ErrorCode = "bad_request"
+	ErrUnauthorized      ErrorCode = "unauthorized"
+	ErrForbidden         ErrorCode = "forbidden"
+	ErrNotFound          ErrorCode = "not_found"
+	ErrConflict          ErrorCode = "conflict"
+	ErrInvalidTransition ErrorCode = "invalid_transition"
+	ErrNodeOffline       ErrorCode = "node_offline"
+	ErrCursorExpired     ErrorCode = "cursor_expired"
+	ErrPolicyDenied      ErrorCode = "policy_denied"
+	ErrUnsupported       ErrorCode = "unsupported"
+	ErrRateLimited       ErrorCode = "rate_limited"
+	ErrInternal          ErrorCode = "internal"
+)
+
+// HTTPStatus maps an error code to its HTTP status.
+func (c ErrorCode) HTTPStatus() int {
+	switch c {
+	case ErrBadRequest:
+		return 400
+	case ErrUnauthorized:
+		return 401
+	case ErrForbidden, ErrPolicyDenied:
+		return 403
+	case ErrNotFound:
+		return 404
+	case ErrConflict, ErrInvalidTransition:
+		return 409
+	case ErrCursorExpired:
+		return 410
+	case ErrUnsupported:
+		return 422
+	case ErrRateLimited:
+		return 429
+	case ErrNodeOffline:
+		return 503
+	default:
+		return 500
+	}
+}
+
+type APIError struct {
+	Code    ErrorCode      `json:"code"`
+	Message string         `json:"message"`
+	Details map[string]any `json:"details,omitempty"`
+}
+
+func (e *APIError) Error() string { return string(e.Code) + ": " + e.Message }
+
+type ErrorResponse struct {
+	Error APIError `json:"error"`
+}
+
+// ===== Sync feed (docs/protocol.md §5.3) =====
+
+type EntityType string
+
+const (
+	EntityNode         EntityType = "node"
+	EntityMachineGroup EntityType = "machine_group"
+	EntityGoalGroup    EntityType = "goal_group"
+	EntityProject      EntityType = "project"
+	EntitySession      EntityType = "session"
+	EntityTurn         EntityType = "turn"
+	EntityDispatch     EntityType = "dispatch"
+	EntityCommand      EntityType = "command"
+	EntityApproval     EntityType = "approval"
+)
+
+type ChangeOp string
+
+const (
+	OpUpsert ChangeOp = "upsert"
+	OpDelete ChangeOp = "delete"
+)
+
+// Change is one entry of the global, monotonically ordered change feed.
+// Data is the full post-change snapshot of the entity (not a diff).
+type Change struct {
+	HubSeq   uint64          `json:"hub_seq"`
+	Entity   EntityType      `json:"entity"`
+	EntityID string          `json:"entity_id"`
+	Op       ChangeOp        `json:"op"`
+	Data     json.RawMessage `json:"data,omitempty"`
+	TS       time.Time       `json:"ts"`
+}
+
+type SyncResponse struct {
+	Changes []Change `json:"changes"`
+	Next    uint64   `json:"next"`
+	HasMore bool     `json:"has_more"`
+}
+
+type Snapshot struct {
+	HubSeq        uint64         `json:"hub_seq"`
+	Nodes         []Node         `json:"nodes"`
+	MachineGroups []MachineGroup `json:"machine_groups"`
+	GoalGroups    []GoalGroup    `json:"goal_groups"`
+	Projects      []Project      `json:"projects"`
+	Sessions      []Session      `json:"sessions"`
+	Approvals     []Approval     `json:"approvals"` // pending only
+}
+
+// ===== Requests =====
+
+type CreateDispatchRequest struct {
+	ID          string         `json:"id,omitempty"` // optional client-generated dsp_ id
+	Instruction string         `json:"instruction"`
+	Target      TargetSelector `json:"target"`
+	Autonomy    Autonomy       `json:"autonomy,omitempty"`
+	WorkdirMode WorkdirMode    `json:"workdir_mode,omitempty"`
+	GoalGroupID string         `json:"goal_group_id,omitempty"`
+}
+
+type CreateDispatchResponse struct {
+	Dispatch Dispatch  `json:"dispatch"`
+	Sessions []Session `json:"sessions"`
+	// Nodes matched by the selector but skipped (offline is NOT a skip reason).
+	Skipped []SkippedTarget `json:"skipped,omitempty"`
+}
+
+type SkippedTarget struct {
+	NodeID string    `json:"node_id"`
+	Code   ErrorCode `json:"code"` // policy_denied | unsupported (agent missing) | forbidden (cordoned)
+	Reason string    `json:"reason"`
+}
+
+type SendMessageRequest struct {
+	Text string `json:"text"`
+}
+
+type ApprovalDecisionRequest struct {
+	Decision Decision `json:"decision"`
+	Note     string   `json:"note,omitempty"`
+}
+
+type CreateEnrollTokenRequest struct {
+	MachineGroupIDs []string          `json:"machine_group_ids,omitempty"`
+	Labels          map[string]string `json:"labels,omitempty"`
+	TTLSec          int               `json:"ttl_sec,omitempty"`
+}
+
+type CreateEnrollTokenResponse struct {
+	Token          string            `json:"token"` // shown once
+	ExpiresAt      time.Time         `json:"expires_at"`
+	InstallCommand map[string]string `json:"install_command"` // keyed by os: linux|darwin|windows
+}
+
+// EnrollRequest is POST /v1/enroll from a fresh daemon.
+type EnrollRequest struct {
+	Token         string `json:"token"`
+	PublicKey     string `json:"public_key"`
+	Hostname      string `json:"hostname"`
+	OS            string `json:"os"`
+	Arch          string `json:"arch"`
+	DaemonVersion string `json:"daemon_version"`
+}
+
+type EnrollResponse struct {
+	NodeID       string `json:"node_id"`
+	HubURL       string `json:"hub_url"`
+	HeartbeatSec int    `json:"heartbeat_sec"`
+}
+
+type InboxResponse struct {
+	Counts   map[Attention]int `json:"counts"`
+	Sessions []Session         `json:"sessions"`
+}
+
+// SessionFilter mirrors the query params of GET /v1/api/sessions.
+type SessionFilter struct {
+	GoalGroupID    string        `json:"goal,omitempty"`
+	MachineGroupID string        `json:"mgrp,omitempty"`
+	NodeID         string        `json:"node,omitempty"`
+	AgentKind      AgentKind     `json:"agent,omitempty"`
+	ProjectID      string        `json:"project,omitempty"`
+	State          SessionState  `json:"state,omitempty"`
+	Attention      Attention     `json:"attention,omitempty"`
+	Unread         *bool         `json:"unread,omitempty"`
+	Origin         SessionOrigin `json:"origin,omitempty"`
+}

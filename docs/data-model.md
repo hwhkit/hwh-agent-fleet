@@ -1,0 +1,93 @@
+# 数据模型
+
+Go 定义见 `proto/model.go`；Hub 物理表见 `hub/store/schema.sql`。
+
+## 1. 标识符规范
+
+- 格式：`<前缀>_<UUIDv7 去连字符小写>`，例如 `sess_0193a5c2e1f07c3a9b1d2e3f4a5b6c7d`。UUIDv7 保证按创建时间有序。
+- 生成方：**谁创建谁生成**。GUI 可预生成 `dsp_` 用作幂等键；Session / Command 由 Hub 生成；Event 由 Node 生成。
+
+| 前缀 | 实体 | 前缀 | 实体 |
+|---|---|---|---|
+| `node` | 节点 | `cmd` | 指令 |
+| `mgrp` | 机器组 | `evt` | 事件 |
+| `goal` | 目标组 | `apv` | 审批 |
+| `proj` | 项目 | `turn` | 回合 |
+| `sess` | 会话 | `enr` | 纳管令牌 |
+| `dsp` | 派发 | `tok` | 操作员令牌 |
+
+时间一律 UTC RFC 3339（纳秒可选）；JSON 字段一律 `snake_case`；枚举值一律小写 `snake_case` 字符串。
+
+## 2. 五层组织
+
+```mermaid
+erDiagram
+  GOAL_GROUP ||--o{ SESSION : "归属(可选)"
+  GOAL_GROUP ||--o{ DISPATCH : "归属(可选)"
+  MACHINE_GROUP }o--o{ NODE : "成员(多对多)"
+  NODE ||--o{ AGENT_INSTALL : "探测到"
+  NODE ||--o{ PROJECT_LOCATION : "检出于"
+  PROJECT ||--o{ PROJECT_LOCATION : ""
+  PROJECT ||--o{ SESSION : ""
+  NODE ||--o{ SESSION : "执行于"
+  DISPATCH ||--o{ SESSION : "扇出"
+  SESSION ||--o{ TURN : ""
+  SESSION ||--o{ APPROVAL : ""
+  SESSION ||--o{ COMMAND : ""
+```
+
+| 层 | 实体 | 说明 |
+|---|---|---|
+| 1 目标组 | `GoalGroup` | 业务目标（如“Q1 重构支付”）。承载默认自治档位与默认指令模板。会话可不属于任何目标组。 |
+| 2 机器组 | `MachineGroup` | 节点集合，**多对多**（一台机器可同时属于“GPU 机”和“北京机房”）。另有自由标签 `labels`。 |
+| 3 智能体类型 | `AgentKind` 枚举 + `AgentInstall` | 枚举为静态值：`claude_code`、`codex`、`zcode`、`deepseek_harness`、`pty`；`AgentInstall` 是节点上实际探测到的安装（版本、路径、是否已登录）。 |
+| 4 项目 | `Project` + `ProjectLocation` | 项目身份 = 规范化的 Git 远端 URL（无远端则用名字）；`ProjectLocation` 记录它在某节点上的路径。**项目目录内不写任何文件。** |
+| 5 会话 | `Session` | 节点 × Agent × 项目 上的一次长期执行。 |
+
+筛选维度：任意组合 `goal_group_id`、`machine_group_id`、`node_id`、`agent_kind`、`project_id`、`state`、`attention`、`origin`、`unread`。
+
+## 3. 实体字段（摘要）
+
+### Node
+`id, name, hostname, os(linux|darwin|windows), arch, public_key, daemon_version, proto_version, labels{}, admin_state(active|cordoned|revoked), presence(online|offline), last_seen_at, resources{cpu,mem,disk}, enrolled_at`
+
+> `admin_state` 与 `presence` 是**两个正交字段**：`cordoned` 表示不接受新会话但已有会话继续；`revoked` 为终态，拒绝连接。
+
+### Project / ProjectLocation
+`Project{id, name, vcs_remote, default_branch}`；`ProjectLocation{project_id, node_id, path, discovered(bool)}`
+
+### Session
+| 字段 | 说明 |
+|---|---|
+| `id, node_id, project_id, agent_kind, goal_group_id?, dispatch_id?` | 五层归属 |
+| `origin` | `managed`（本系统派发）/ `observed`（被动观测的本地已有会话，只读，可 `adopt`） |
+| `state` | Session 状态机，见 state-machines.md |
+| `autonomy` | 生效的自治档位 `full_auto` / `gated`（已按覆盖链解析） |
+| `native_session_id` | Agent 原生会话 ID（如 Claude 的 session uuid），用于 `--resume` |
+| `workdir` / `worktree` | 实际工作目录；若使用外部 worktree 则记录其路径与分支 |
+| `last_turn_outcome` | `success` / `error` / `interrupted` |
+| `summary` | 最近回合的结果摘要（Agent 产出或首尾截断） |
+| `unread` | 有用户未查看的新结果 |
+| `usage` | 累计 token / 费用（Agent 能提供时） |
+| `state_version` | 每次状态变化 +1，用于乐观并发与乱序丢弃 |
+
+### Turn
+`id, session_id, index, command_id, input(text), started_at, ended_at, outcome, summary`
+
+### Dispatch
+`id, instruction, target(TargetSelector), autonomy?, goal_group_id?, created_by, created_at`；聚合状态由其 Session 状态计数派生，不单独建状态机。
+
+`TargetSelector{node_ids[], machine_group_ids[], labels{}, agent_kind, project_id, max_nodes?}` —— 组内取并集，组间取交集。
+
+### Command
+`id, node_id, session_id?, seq(cseq), kind, payload, state, deadline, created_at, delivered_at, finished_at, error?`
+
+### Approval
+`id, session_id, turn_id, tool, summary, detail, state, decided_by(user|policy|timeout), decided_at`
+
+### Change（同步流）
+`hub_seq(全局单调), entity(node|session|...), entity_id, op(upsert|delete), data(快照), ts`
+
+## 4. 自治档位覆盖链
+
+`session.autonomy` > `goal_group.default_autonomy` > `project.default_autonomy` > 全局默认（`gated`），并且最终受节点 `policy.max_autonomy` 封顶。解析在 Hub 派发时完成，节点在接受时再次封顶校验。
