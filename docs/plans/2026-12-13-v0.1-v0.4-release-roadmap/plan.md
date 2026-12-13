@@ -2,12 +2,14 @@
 title: V0.1–V0.4 版本路线图与 dev / test / release 三段发版流程
 category: plan
 date: 2026-12-13
-status: active
+status: done
 milestone: V0.1–V0.4
 supersedes: plans/2026-12-13-m0.5-revision-and-roadmap/plan.md（排期部分；U-xx 问题清单仍以评审为准）
 ---
 
 # V0.1–V0.4 版本路线图
+
+> **状态：已完成。** 四个版本均已按 dev → test → release 发版：`v0.1.0`、`v0.2.0`、`v0.3.0`、`v0.4.0`（分支 `release/v0.1` … `release/v0.4`）。未在真机上验证的两项：Codex 适配器（参考机器未安装 Codex）、Claude 两段式审批的完整往返（参考机器 Claude 登录已过期，只确认了 MCP 握手）。
 
 > **为什么重排**：原路线图按「M0.5 → M1 → M2 → M3」排期，但 M1 端到端闭环已先于 M0.5 落地（`a6486da`）。
 > 本计划把剩余的评审项（[review.md](../../ideas/2026-12-13-m0-architecture-review/review.md) U-01~U-20）

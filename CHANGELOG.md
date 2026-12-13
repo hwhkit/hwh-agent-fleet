@@ -2,6 +2,17 @@
 
 版本按 `vX.Y.0-dev` → `vX.Y.0-test` → `vX.Y.0` 三段发版，规则见 [docs/README.md §二](docs/README.md)。
 
+## v0.4.0 — 离线审批与部署运维
+
+### 新增
+- **两段式审批**：`gated` 会话请求授权时先热等待（Claude 默认 5 分钟，`agent_options.claude_code.approval_window` 可改）。超时后结束 Agent 进程，会话保持「待审批」，daemon 重启也不影响；操作员之后批准或拒绝，runner 会用原生会话自动续跑，并把决定和备注告诉 Agent。批准过的同一工具调用在续跑时自动放行一次。
+- Claude 通过 MCP 权限工具接入审批：`--permission-prompt-tool mcp__fleet__approve` + 内联 `--mcp-config`，服务端是 `fleet-daemon approval-mcp`。已在 Claude Code 2.1.302 上确认握手成功；完整批准往返待有效登录后验证。可用 `agent_options.claude_code.approvals = "none"` 关闭。
+- `fleet-daemon install` / `uninstall`：安装为当前用户的后台服务（Linux systemd --user、macOS LaunchAgent、Windows 登录计划任务），不需要管理员权限；`install --print` 只预览不安装；`run --log FILE`。
+- `deploy/`：Hub 的 systemd 单元（带沙箱加固）、Caddyfile、每晚热备份定时器，以及六平台交叉编译脚本 `deploy/build.sh`（注入版本号、生成 `SHA256SUMS`）。
+
+### 变更
+- fake 测试适配器改用同一套审批 Gate，可通过 `AGENT_FLEET_FAKE_APPROVAL_WINDOW` 模拟挂起。
+
 ## v0.3.0 — 异构 Agent 与可观测
 
 ### 新增
