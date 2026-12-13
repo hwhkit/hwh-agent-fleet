@@ -1,10 +1,14 @@
-# `docs/` 文档管理规范与总索引
+# `docs/` 文档与分支管理规范（总索引）
 
-本目录采用 **「三分类 + 日期前缀目录 + 状态元数据」** 的文档管理方式，用于清晰沉淀项目从 **想法 → 设计 → 计划 → 落地演进** 的完整脉络，让任何协作者（人与 AI）既能一眼找到当前生效的最新标准，也能按时间线追溯每一天做过什么思考、设计与计划。
+本文件是仓库的统一管理手册，包含两套轻量规则：
+1. **文档管理**：采用 **「三分类 + 日期前缀目录 + 状态元数据」**，沉淀从 **想法 → 设计 → 计划 → 落地演进** 的完整脉络。
+2. **分支与版本管理**：面向 **单人主力开发 + 多 AI 协作 + 按次版本灰度发版**，采用 `main` + 短期工作分支 + `release/v<major>.<minor>` 三类分支模型。
 
 ---
 
-## 1. 目录分类规范（三大类）
+## 一、文档管理规范
+
+### 1. 目录分类规范（三大类）
 
 `docs/` 根目录下**仅允许存在本说明文件 `README.md` 以及以下三个一级分类目录**，禁止在 `docs/` 根目录直接散落未分类文件：
 
@@ -19,15 +23,13 @@
 > - 回答 **“系统长什么样 / 接口与状态怎么定义”** → `designs/`
 > - 回答 **“分几步做 / 谁先谁后 / 怎么验收”** → `plans/`
 
----
-
-## 2. 日期前缀与命名规范
+### 2. 日期前缀与命名规范
 
 每个分类目录下的**每一个子文件夹都必须带有 `YYYY-MM-DD-` 时间前缀**，代表这一天产出了什么想法、什么计划或什么架构/设计：
 
 ```text
 docs/
-├── README.md                                            # 本文件：管理规范 + 当前生效总索引
+├── README.md                                            # 本文件：文档与分支管理规范 + 当前生效总索引
 ├── ideas/
 │   └── YYYY-MM-DD-<kebab-slug>/
 │       └── <doc>.md
@@ -45,11 +47,9 @@ docs/
 3. **同日多主题**：同一天若围绕同一里程碑/主题产出多篇文档（如 M0 五份基线设计），放在同一个日期文件夹内；若同一天出现相互独立的主题（如基线设计与评审修订），各自建立独立的日期前缀文件夹。
 4. **文件名**：文件夹内使用清晰语义名（`architecture.md`、`protocol.md`、`plan.md`、`review.md` 等），避免重复拼接日期。
 
----
+### 3. 文档生命周期与 Frontmatter 规范
 
-## 3. 文档生命周期与 Frontmatter 规范
-
-### 3.1 生命周期流转
+#### 3.1 生命周期流转
 
 ```mermaid
 flowchart LR
@@ -59,7 +59,7 @@ flowchart LR
   D -->|后续大版本演进| S["旧设计标为 superseded<br/>新建当天日期设计目录"]
 ```
 
-### 3.2 标准 YAML Frontmatter（每篇文档顶部必填）
+#### 3.2 标准 YAML Frontmatter（每篇文档顶部必填）
 
 ```yaml
 ---
@@ -81,9 +81,7 @@ superseded_by: ""   # 可选：被哪份新文档替代（相对 docs/ 路径）
 - `superseded`：已被后续新日期目录中的文档替代（保留历史追溯，不再修改正文）。
 - `archived`：历史想法/讨论已采纳或放弃，封存备查。
 
----
-
-## 4. 演进与日常维护规则
+### 4. 演进与日常维护规则
 
 1. **何时原地改 vs 何时新建日期目录**：
    - **原地修订**：同一里程碑内的勘误、措辞微调、补充少量字段说明 → 直接修改当前 `active` 目录下的对应文件。
@@ -99,7 +97,88 @@ superseded_by: ""   # 可选：被哪份新文档替代（相对 docs/ 路径）
 
 ---
 
-## 5. 当前生效总索引（Active Index）
+## 二、分支与版本管理规范（单人 + AI 协作轻量流程）
+
+不引入多余的 `develop` 分支，全仓仅维护 **3 类分支**，既保持极简心智负担，又为每个发版周期提供独立的 `release/v<major>.<minor>` 稳定线。
+
+### 1. 分支模型
+
+| 分支类型 | 命名规范 | 生命周期 | 职责与硬性约束 |
+|---|---|---|---|
+| **主干分支** | `main` | 永久 | 唯一集成主干，始终保持**可编译、测试通过**；**不直接 push**，所有改动通过工作分支合入（单人自审 PR / Squash Merge）。 |
+| **工作分支** | `<type>/<topic>` | 短期（合完即删） | 日常开发、修复、文档整理与 AI 并行任务的隔离分支。<br/>固定前缀：`feat/`、`fix/`、`docs/`、`refactor/`、`chore/`。<br/>例：`docs/m0-architecture-review`、`feat/m1-hub-store`。 |
+| **版本分支** | `release/v<major>.<minor>` | 按次版本保留 | **每个次版本对应一条分支**（如 `release/v0.1`、`release/v0.2`、`release/v1.0`），从 `main` 切出；冻结新特性，仅接收稳定性修复与补丁，并在此打正式 Tag（`v0.1.0`、`v0.1.1`…）用于构建 Hub / Daemon 发布包。 |
+
+### 2. 三条标准工作流
+
+```mermaid
+flowchart LR
+  M["main (始终可构建)"] -->|1. 日常开发 / AI 任务| W["feat/xxx · fix/xxx · docs/xxx"]
+  W -->|测试通过 → PR 合入并删分支| M
+  M -->|2. 里程碑验收通过| R["release/v0.1"]
+  R -->|打正式版本 Tag| T0["v0.1.0"]
+  M -->|3. 线上 Hotfix: 先修 main| F["fix/urgent-bug"]
+  F -->|合入 main 后 cherry-pick| R
+  R -->|打补丁 Tag| T1["v0.1.1"]
+```
+
+#### 流程 A：日常开发 / 文档 / AI 协作
+```sh
+git checkout main && git pull --ff-only
+git checkout -b feat/m1-hub-store       # 多 AI 并行时各自建独立工作分支，互不覆盖
+# ... 编码 / 写文档 / 运行 gofmt, go vet, go test ...
+git push -u origin feat/m1-hub-store    # 创建 PR → 自审合入 main → 删除工作分支
+```
+
+#### 流程 B：里程碑发版（切 `release/vX.Y` 分支）
+```sh
+git checkout main && git pull --ff-only
+git checkout -b release/v0.1            # 冻结 v0.1 范围；main 立即继续开发 v0.2
+git push -u origin release/v0.1
+git tag -a v0.1.0 -m "release v0.1.0 (M1)"
+git push origin v0.1.0                  # 触发 Hub / Daemon 构建与灰度发布
+```
+
+#### 流程 C：已发布版本打补丁（Hotfix）
+> **硬性原则：永远先修 `main`，再 `cherry-pick` 到 `release/vX.Y`**，杜绝旧版修复在下一版本丢失。
+
+```sh
+# 1. 在 fix/* 分支修复并合入 main，拿到 commit SHA
+# 2. 切到对应 release 分支同步补丁并打补丁 Tag
+git checkout release/v0.1 && git pull --ff-only
+git cherry-pick <fix-commit-sha>
+git tag -a v0.1.1 -m "release v0.1.1"
+git push origin release/v0.1 v0.1.1
+```
+
+### 3. 里程碑与版本分支映射
+
+| 里程碑 | 对应 Release 分支 | Tag 规范 | 说明 |
+|---|---|---|---|
+| **M0 / M0.5** | 不建 release（留在 `main`） | 可选 `v0.0.1-m0.5` | 标准基线与协议收口阶段 |
+| **M1（端到端闭环）** | `release/v0.1` | `v0.1.0`, `v0.1.1`… | 首个可部署到 VPS 与受控机的闭环版本 |
+| **M2（异构 + 离线审批）** | `release/v0.2` | `v0.2.0`, `v0.2.1`… | Codex / PTY 适配 + 两段式离线异步审批 |
+| **M3（百台运维 + 桌面端）** | `release/v0.3` / `release/v1.0` | `v0.3.0` / `v1.0.0`… | 终端接管、Worktree、灰度自更新、Tauri 桌面端 |
+
+### 4. 提交信息、分支清理与文档联动
+
+1. **Commit 前缀**：统一使用 Conventional Commits（`feat:`、`fix:`、`docs:`、`refactor:`、`chore:`），方便切 `release` 时直接生成变更记录。
+2. **分支与文档联动**：每次切出 `release/vX.Y` 时，将 `docs/plans/` 对应里程碑计划标为 `done`，并在下表登记该 `release` 分支与对应设计基线。
+3. **分支生命周期清理**：
+   - 工作分支（`feat/*`、`fix/*`、`docs/*`）合入 `main` 后立即删除；
+   - `release/vX.Y` 仅长期保留「当前线上运行版本 + 上一个版本」用于紧急补丁或回滚，更早的历史版本保留 Tag 后可删除分支。
+
+### 5. 当前分支状态表（Branch Inventory）
+
+| 分支 | 类型 | 状态 | 基准 / 关联里程碑 | 说明 |
+|---|---|---|---|---|
+| `main` | 主干 | `active` | M0（`193f250`） | 当前标准基线主干 |
+| `docs/m0-architecture-review` | 工作分支 | `review`（PR 待合入） | M0.5 | M0 架构评审、文档三分类/日期前缀体系与分支规范；合入 `main` 后删除 |
+| `release/v0.1` | 版本分支 | `planned` | M1 | M1 端到端闭环验收通过后自 `main` 切出 |
+
+---
+
+## 三、当前生效文档总索引（Active Index）
 
 > 打开本表即可 1 秒定位当前最新生效的全部文档。
 
@@ -117,7 +196,7 @@ superseded_by: ""   # 可选：被哪份新文档替代（相对 docs/ 路径）
 
 ---
 
-## 6. 按日期时间线归档（Timeline）
+## 四、按日期时间线归档（Timeline）
 
 ### 2026-12-13
 - **想法（Ideas）**
@@ -128,3 +207,5 @@ superseded_by: ""   # 可选：被哪份新文档替代（相对 docs/ 路径）
   - [`designs/2026-12-13-m0.5-design-updates/`](designs/2026-12-13-m0.5-design-updates/design-updates.md)：产出 M0.5 详细设计修订案（区间推进防空洞死锁、两段式离线异步审批、WS 鉴权、三端进程隔离与 GUI 规格草案）。
 - **计划（Plans）**
   - [`plans/2026-12-13-m0.5-revision-and-roadmap/`](plans/2026-12-13-m0.5-revision-and-roadmap/plan.md)：制定 M0.5 收口必改清单与 M1 → M2 → M3 分阶段实施路线图。
+- **管理规范**
+  - [`docs/README.md`](README.md)：确立 `ideas / plans / designs` 日期前缀文档体系，以及 `main` + `<type>/<topic>` + `release/v<major>.<minor>` 个人与 AI 协作分支管理流程。

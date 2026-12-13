@@ -6,15 +6,15 @@
 GUI (Web/Tauri) ──HTTPS/WSS──▶ Hub (公网 VPS) ◀──出站 WSS── fleet-daemon × N ──▶ runner ──▶ Agent CLI
 ```
 
-## 文档体系与标准（先读 `docs/README.md`）
+## 文档与分支管理（先读 `docs/README.md`）
 
-文档按 **想法（`ideas/`）/ 计划（`plans/`）/ 设计（`designs/`）** 三分类管理，每个子文件夹均带 `YYYY-MM-DD-<topic>` 日期前缀，完整管理规范与实时生效索引见 **[docs/README.md](docs/README.md)**。
+文档按 **想法（`ideas/`）/ 计划（`plans/`）/ 设计（`designs/`）** 三分类 + `YYYY-MM-DD-<topic>` 日期前缀管理；分支采用 **`main` + 短期工作分支（`<type>/<topic>`）+ 次版本发布分支（`release/v<major>.<minor>`）**，完整规范、当前分支状态与实时生效索引见 **[docs/README.md](docs/README.md)**。
 
 当前生效的核心设计文档（M0 基线）：
 
 | 文档 | 内容 |
 |---|---|
-| [docs/README.md](docs/README.md) | 文档管理规范、生命周期、Frontmatter 模板与总索引 |
+| [docs/README.md](docs/README.md) | 文档管理规范、分支与发版流程（`release/vX.Y`）、分支现状与总索引 |
 | [architecture.md](docs/designs/2026-12-13-m0-baseline-architecture/architecture.md) | 组件、关键决策（ADR）、流程、最小侵入规则、安全模型、里程碑 |
 | [data-model.md](docs/designs/2026-12-13-m0-baseline-architecture/data-model.md) | 五层组织、实体、ID 规范、自治档位覆盖链 |
 | [protocol.md](docs/designs/2026-12-13-m0-baseline-architecture/protocol.md) | 信封、握手、可靠指令/事件流、消息目录、GUI API、同步、纳管 |
