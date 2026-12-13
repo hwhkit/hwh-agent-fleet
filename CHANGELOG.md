@@ -2,6 +2,23 @@
 
 版本按 `vX.Y.0-dev` → `vX.Y.0-test` → `vX.Y.0` 三段发版，规则见 [docs/README.md §二](docs/README.md)。
 
+## v0.6.0 — 加固与发布（开发中）
+
+### 安全
+- **登录改为 SCRAM-SHA-256**（RFC 5802 / 7677）：密码在浏览器内经 PBKDF2-HMAC-SHA256（600,000 次）算成一次性证明，不再随请求发送；Hub 只保存 `StoredKey` / `ServerKey`；质询单次有效、60 秒过期，抓包重放无效；浏览器校验 Hub 回传的签名后才接受令牌。新接口 `POST /v1/api/login/challenge`，`POST /v1/api/login` 改收证明；**V0.5 的明文 `{username, password}` 形式已移除**。V0.5 保存的密码哈希在 Hub 启动时自动转换，原密码继续可用。非 HTTPS（且非本机）访问时登录页给出明确提示。
+
+### 修复（网络与资源）
+- Hub：重启后节点不再一直显示在线（启动时重置在线状态，捕获 SIGTERM，退出前等节点连接处理完）；首次清理大量历史事件改为分批，不再阻塞服务；过期/吊销的令牌定期清理，事件永久保留时也清理幂等键；节点 WebSocket 改为无上下文接管压缩（每连接省约 1.2 MB）并限制未认证握手并发；HTTP 加空闲超时与请求头上限，请求体超限返回明确错误；关闭旧连接不再阻塞；SQLite 在 WAL 下用 `synchronous=NORMAL`；托管会话不再被大量观测会话挤出列表；观测对话首屏显示最新内容并增量拉取；标记已读不再改写观测会话的活动时间。
+- 控制台：退出登录后停止 WebSocket 重连；重连不会遗留多余连接。
+
+### 新增（构建与发布）
+- `Makefile`：`make check`（gofmt + vet + test）、`make build`、`make dist`（六平台压缩包 + `SHA256SUMS`）、`make release VERSION=…`（打 Tag 推送）、`make publish` 等，`make help` 查看全部。取代 `deploy/build.sh`。
+- GitHub Actions：每次推送在 Linux 与 Windows 上跑全量测试并打包；推送 `v*` Tag 自动构建并发布 GitHub Release（带后缀的 Tag 为预发布）。
+- 一行安装：`deploy/install.sh`（Linux / macOS）与 `deploy/install.ps1`（Windows）从 Release 下载、校验 SHA256 并安装，无需管理员权限。
+
+### 清理
+- 删除过期的本地构建产物与已合入的本地工作分支；M0 评审、M0.5 修订案与路线图的文档状态更新为已归档 / 已取代。
+
 ## v0.5.0 — 开箱交付
 
 ### 新增

@@ -1,13 +1,28 @@
-# deploy（V0.4 / V0.5）
+# deploy（V0.4–V0.6）
 
-## 构建发布包
+## 下载安装（推荐）
+
+每个 Tag 由 GitHub Actions 构建并发布到 [Releases](https://github.com/hwhkit/hwh-agent-fleet/releases)：`agent-fleet_<版本>_<os>_<arch>.tar.gz`（Windows 为 `.zip`），内含 `fleet-hub`、`fleet-daemon`、本目录的部署文件，另附 `SHA256SUMS`。
 
 ```sh
-deploy/build.sh                  # 版本号取 git describe，产物在 dist/<os>-<arch>/
-VERSION=v0.4.0 deploy/build.sh   # 指定版本号
+curl -fsSL https://raw.githubusercontent.com/hwhkit/hwh-agent-fleet/main/deploy/install.sh | sh   # 装到 /usr/local/bin 或 ~/.local/bin
 ```
 
-六个平台（linux / darwin / windows × amd64 / arm64），都是无 CGO 的静态二进制，并生成 `dist/SHA256SUMS`。版本号通过 `-ldflags -X main.version=…` 注入，`fleet-hub version`、`fleet-daemon version` 和 `/healthz` 都会显示。
+```powershell
+irm https://raw.githubusercontent.com/hwhkit/hwh-agent-fleet/main/deploy/install.ps1 | iex      # 装到 %LOCALAPPDATA%\agent-fleet\bin 并加入 PATH
+```
+
+两个脚本都会先用 `SHA256SUMS` 校验压缩包，不需要管理员权限；`VERSION=vX.Y.Z` 指定版本，默认最新正式版（`-dev` / `-test` 标为预发布，不会被当成最新版）。
+
+## 构建与发布（维护者）
+
+```sh
+make dist                        # 六平台（linux / darwin / windows × amd64 / arm64）打包到 dist/，生成 SHA256SUMS
+make release VERSION=v0.6.0      # 检查通过后打 Tag 并推送，.github/workflows/release.yml 自动发布 Release
+make publish VERSION=v0.6.0      # CI 不可用时，用 gh CLI 把本地 dist/ 上传到 Release
+```
+
+都是无 CGO 的静态二进制，版本号通过 `-ldflags -X main.version=…` 注入，`fleet-hub version`、`fleet-daemon version` 和 `/healthz` 都会显示。正式版 Tag 只能在 `release/vX.Y` 分支上打（`make release` 会检查），`-dev` / `-test` 不限。
 
 ## Hub（公网 VPS）
 
