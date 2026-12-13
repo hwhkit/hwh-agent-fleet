@@ -428,12 +428,58 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("preview after release: %+v", pv2)
 	}
 
+	// 15. V0.4 two-phase approval: the hot window passes, the agent is
+	// suspended, the daemon restarts, and a late decision still resumes it.
+	os.Setenv("AGENT_FLEET_FAKE_APPROVAL_WINDOW", "300ms")
+	s6 := dispatch("please approve the release", proto.AutonomyGated)
+	e.waitState(s6.ID, proto.SessionAwaitingApproval)
+	os.Unsetenv("AGENT_FLEET_FAKE_APPROVAL_WINDOW") // the runner has inherited it
+	e.waitMessage(s6.ID, "已挂起")
+	n.stop(t)
+	n = e.startDaemon(np)
+	e.waitPresence(cfg.NodeID, proto.PresenceOnline)
+	if st := e.session(s6.ID).State; st != proto.SessionAwaitingApproval {
+		t.Fatalf("suspended approval must survive a daemon restart, got %s", st)
+	}
+	e.do("GET", "/v1/api/approvals", nil, &apvs)
+	var late string
+	for _, a := range apvs {
+		if a.SessionID == s6.ID {
+			late = a.ID
+		}
+	}
+	if late == "" {
+		t.Fatalf("no pending approval for %s: %+v", s6.ID, apvs)
+	}
+	e.do("POST", "/v1/api/approvals/"+late+"/decision", proto.ApprovalDecisionRequest{Decision: proto.DecisionApprove, Note: "ship it"}, &decided)
+	e.waitState(s6.ID, proto.SessionIdle)
+	e.waitMessage(s6.ID, "resumed after suspended approval")
+	e.waitMessage(s6.ID, "approval approve (note: ship it)")
+
 	// Clean shutdown: stop remaining sessions so runners exit.
 	for _, id := range []string{s1.ID, s3.ID} {
 		e.do("POST", "/v1/api/sessions/"+id+"/stop", nil, &proto.Session{})
 		e.waitState(id, proto.SessionStopped)
 	}
 	n.stop(t)
+}
+
+// waitMessage waits for a session.message whose text contains sub.
+func (e *env) waitMessage(sessionID, sub string) {
+	e.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		var evs []proto.EventPayload
+		e.do("GET", "/v1/api/sessions/"+sessionID+"/messages?limit=1000", nil, &evs)
+		for _, ev := range evs {
+			var m proto.SessionMessageBody
+			if ev.Kind == proto.EvtSessionMessage && json.Unmarshal(ev.Body, &m) == nil && strings.Contains(m.Text, sub) {
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	e.t.Fatalf("session %s: no message containing %q", sessionID, sub)
 }
 
 func (e *env) waitObserved(native string) proto.Session {

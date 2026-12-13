@@ -58,6 +58,16 @@ Adapter **不直接设置会话状态**；runner 根据规范化事件，用 `pr
 | `turn.started` | `idle/failed/awaiting_input → running` |
 | `approval.requested`（gated） | `running → awaiting_approval` |
 | 审批决定送达 | `awaiting_approval → running` |
+
+### 两段式审批（V0.4，评审 U-04）
+
+`adapters.Gate` 统一实现，Claude 适配器和 fake 适配器共用：
+
+1. **热等待**：Agent 请求授权时发出 `approval.requested`，会话进入 `awaiting_approval`，Agent 进程原地等待，最长 `approval_window`（Claude 默认 5 分钟，`agent_options.claude_code.approval_window` 可改）。窗口内的决定直接回给 Agent。
+2. **挂起**：窗口过后，适配器发一条 `session.message`（`role=system, tool=approval`）说明已挂起，然后结束 Agent 进程树释放资源。runner 继续存活并持有这个回合，会话保持 `awaiting_approval`，daemon 重启不影响。
+3. **续跑**：操作员之后（哪怕几小时后）批准或拒绝，runner 用原生会话 `--resume` 重新拉起 Agent，提示词告知决定与备注；若是批准，同一个工具调用（工具名 + 输入哈希）会被预先放行一次，不再重复询问。整个过程在 Hub 看来是同一个回合，用量累加。
+
+Claude 的授权问题经 `--permission-prompts host --permission-prompt-tool mcp__fleet__approve` 交给一个内联 `--mcp-config` 声明的 stdio MCP 服务器，也就是 `fleet-daemon approval-mcp --addr <runner 控制地址>-apv`。它再通过 `daemon/ipc` 把问题转给适配器。已在 Claude Code 2.1.302 上确认参数被接受、MCP 服务器握手成功（`mcp_servers[].status = connected`）；因参考机器登录已过期，完整的批准往返尚未在真机上跑通。节点可用 `agent_options.claude_code.approvals = "none"` 退回旧行为（无人应答即拒绝）。
 | Agent 发问 / 需要人工输入 | `running → awaiting_input` |
 | `turn.completed{success\|interrupted}` | `running → idle` |
 | `turn.completed{error}` | `running → failed` |

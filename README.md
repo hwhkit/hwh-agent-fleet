@@ -38,7 +38,7 @@ bin/fleet-hub -listen :8080 -public-url http://localhost:8080 -admin-token <自�
 # 2. 浏览器打开 http://localhost:8080，用令牌登录
 #    在「节点与配置 → 纳管新机器」生成一次性令牌，然后在目标机器上执行：
 fleet-daemon enroll --hub http://localhost:8080 --token <令牌>
-fleet-daemon run
+fleet-daemon run                 # 前台运行；或 fleet-daemon install 安装为开机（登录）自启的用户态服务
 
 # 3. 在「节点与配置 → 项目」中登记项目及其在节点上的路径，然后点击「派发任务」
 ```
@@ -46,7 +46,9 @@ fleet-daemon run
 - 节点要先登录 Agent CLI（例如在 `claude` 里执行 `/login`）；agent-fleet 不接管任何 Agent 的凭据。
 - 想不依赖真实 Agent 体验完整流程：以 `AGENT_FLEET_FAKE=1 fleet-daemon run` 启动，派发时选择 “Fake（测试）”。
 - 需要在同一台机器上跑多个节点时，用 `AGENT_FLEET_HOME=<目录>` 给每个节点隔离配置和状态目录。
-- 节点本地的硬限制（允许的项目根目录、Agent、最高自治档位、并发数）写在 `policy.json` 中，见 [data-model.md §5](docs/designs/2026-12-13-m0-baseline-architecture/data-model.md)。
+- 节点本地的硬限制（允许的项目根目录、Agent、最高自治档位、并发数、`extra_paths`、`env_deny`）写在 `policy.json` 中，见 [data-model.md §5](docs/designs/2026-12-13-m0-baseline-architecture/data-model.md)。
+- 想在控制台里看到节点上已有的 Claude 会话：`fleet-daemon run --observe`（只读）。
+- 公网部署（systemd + Caddy + 每晚备份）与三平台自启动见 [deploy/README.md](deploy/README.md)；版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 目录
 
@@ -54,11 +56,11 @@ fleet-daemon run
 proto/      协议、实体、状态机（唯一真相）
 hub/        中心控制面：store（SQLite）、节点网关、GUI API、变更流
 daemon/     节点守护：连接状态机、发件箱/收件箱、会话管理、runner、ipc
-adapters/   Agent 适配器：claude（已实现）、fake（测试）
+adapters/   Agent 适配器：claude、codex、fake（测试）；两段式审批 Gate；进程树管理
 gui/        内嵌 Web 控制台（零依赖 HTML + ES 模块）
 e2e/        端到端测试（真实 Hub + daemon + 独立 runner 进程）
 cmd/        fleet-hub / fleet-daemon / fsmdoc
-deploy/     部署模板（规划中）
+deploy/     Hub 的 systemd / Caddy / 备份模板与交叉编译脚本
 docs/       文档体系（ideas / plans / designs 按日期目录管理，见 docs/README.md）
 ```
 
@@ -80,6 +82,14 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/fleet-daemon
 
 ## 状态
 
-- **M0 标准基线**：已完成。
-- **M1 端到端闭环**：已完成。包括纳管、连接状态机、可靠指令/事件流（离线排队、断线续传、幂等）、脱离 daemon 运行的 runner（daemon 重启不会中断任务，崩溃后可识别为 lost 并恢复）、Claude Code 适配器、Web 控制台。
-- **下一步 M2**：Codex 与 PTY 兜底适配器、被动观测本地已有会话、Claude 审批往返（host 权限协议）、Git 摘要与 RPC（diff）、部署模板与用户态自启动。
+按 [V0.1–V0.4 路线图](docs/plans/2026-12-13-v0.1-v0.4-release-roadmap/plan.md) 发版，每个版本依次打 `-dev`、`-test`、正式三个 Tag：
+
+| 版本 | 内容 |
+|---|---|
+| M0 / M1 | 标准基线；纳管、可靠指令/事件流、脱离 daemon 运行的 runner、Claude Code 适配器、Web 控制台 |
+| v0.1.0 | 闭环加固：WebSocket 一次性票据、追加指令互斥、进程树中断、`stopping` 对账、`fsync` 原子写 |
+| v0.2.0 | 百台运维：派发预览与整批停止、急停、纳管限流、`env_deny`、事件保留期清理、热备份 |
+| v0.3.0 | 异构与可观测：Codex 适配器、被动观测本机 Claude 会话、回合后 Git 摘要 |
+| v0.4.0 | 离线审批与部署：两段式审批（超时挂起、批准后自动续跑）、`fleet-daemon install`、Hub 部署模板、带版本号的交叉编译 |
+
+后续（V0.5+）：终端接管、Worktree 并行、灰度自更新、Tauri 桌面端。

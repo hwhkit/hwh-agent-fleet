@@ -67,10 +67,10 @@ supersedes: plans/2026-12-13-m0.5-revision-and-roadmap/plan.md（排期部分；
 
 ## 6. V0.4 离线审批与部署运维
 
-- [ ] **U-04 两段式审批**：Claude `gated` 回合遇到需要授权的工具时，通过本地权限钩子发起审批；热等待窗口内批准则当场继续；超窗后回合挂起为 `awaiting_approval (suspended)`，用户之后批准时 daemon 用 `--resume` 自动续跑。
-- [ ] **部署模板**：`deploy/` 提供 systemd（Hub 与 daemon）、launchd plist、Windows 计划任务脚本与 Caddyfile。
-- [ ] **自启动安装**：`fleet-daemon install` / `uninstall`，按平台写用户态服务（不需要管理员权限）。
-- [ ] `fleet-hub version` / `fleet-daemon version` 输出构建时注入的版本号（`-ldflags -X`）。
+- [x] **U-04 两段式审批**：Claude `gated` 回合遇到需要授权的工具时，通过本地权限钩子发起审批；热等待窗口内批准则当场继续；超窗后结束 Agent 进程、回合保持 `awaiting_approval`，用户之后批准时由 runner 用 `--resume` 自动续跑（Claude 已在真机上确认 MCP 握手，完整往返待有效登录后验证）。
+- [x] **部署模板**：`deploy/hub/` 提供 Hub 的 systemd 单元（带沙箱加固）、Caddyfile 和每晚热备份定时器；节点侧的 systemd / launchd / 计划任务定义由 `fleet-daemon install` 生成（`--print` 可预览），不再单独维护模板文件。
+- [x] **自启动安装**：`fleet-daemon install` / `uninstall`，按平台写用户态服务（不需要管理员权限）。
+- [x] `fleet-hub version` / `fleet-daemon version` 输出构建时注入的版本号（`-ldflags -X`）。
 
 ## 7. 验收方式
 
