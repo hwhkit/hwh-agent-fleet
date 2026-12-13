@@ -27,7 +27,7 @@ GUI (内嵌 Web) ──HTTPS/WSS──▶ fleet-hub (公网 VPS) ◀──出站
 
 ## 快速开始（单机试用）
 
-需要 Go 1.27+（见 go.mod）。
+需要 Go 1.26+（见 go.mod）。
 
 ```sh
 go build -o bin/ ./cmd/fleet-hub ./cmd/fleet-daemon

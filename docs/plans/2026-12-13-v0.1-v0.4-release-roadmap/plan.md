@@ -40,16 +40,16 @@ supersedes: plans/2026-12-13-m0.5-revision-and-roadmap/plan.md（排期部分；
 
 ## 3. V0.1 闭环收口与加固
 
-- [ ] **U-01 工具链**：`go.mod` 降到 `go 1.26`（全部依赖最高只要求 1.26）。
-- [ ] **U-03 GUI WebSocket 鉴权**：新增 `POST /v1/api/ws-ticket`，签发 60 秒一次性票据；`/v1/api/stream` 只接受 `?ticket=`，不再接受 `?token=`；校验 `Origin`。
-- [ ] **U-05 状态机缺口**：
+- [x] **U-01 工具链**：`go.mod` 降到 `go 1.26`（全部依赖最高只要求 1.26）。
+- [x] **U-03 GUI WebSocket 鉴权**：新增 `POST /v1/api/ws-ticket`，签发 60 秒一次性票据；`/v1/api/stream` 只接受 `?ticket=`，不再接受 `?token=`；校验 `Origin`。
+- [x] **U-05 状态机缺口**：
   - daemon 启动对账：runner 已消失的 `stopping` 会话直接报 `stopped`；
   - `DaemonConnection` 状态机补 `dialing / handshaking / syncing → disconnected (shutdown)` 出边。
-- [ ] **U-06 进程树中断**：Unix 用进程组（`Setpgid` + `kill(-pgid)`），Windows 用 `taskkill /T /F`。
-- [ ] **U-08 协议补全**：审批 `note` 全链路透传到 runner；RPC 改为 `POST`；`session.start.turn_id` 写入协议表。
-- [ ] **U-12 追加指令互斥**：会话已有未完成回合（`pending/running`）时，Hub 拒绝新的 `session.send`（`409 turn_in_flight`），不再产生永远停在「等待节点认领」的回合。
-- [ ] **U-13 Claude 适配**：`full_auto` 改映射为 `--permission-mode bypassPermissions`（可由 `policy.agent_options.claude.full_auto_mode` 覆盖）；daemon 支持 `policy.extra_paths` 补齐后台服务的 `PATH`。
-- [ ] **U-14 原子写**：`WriteJSONAtomic` 写临时文件后 `fsync` 再重命名。
+- [x] **U-06 进程树中断**：Unix 用进程组（`Setpgid` + `kill(-pgid)`），Windows 用 `taskkill /T /F`。
+- [x] **U-08 协议补全**：审批 `note` 全链路透传到 runner；RPC 改为 `POST`；`session.start.turn_id` 写入协议表。
+- [x] **U-12 追加指令互斥**：会话已有未完成回合（`pending/running`）时，Hub 拒绝新的 `session.send`（`409 turn_in_flight`），不再产生永远停在「等待节点认领」的回合。
+- [x] **U-13 Claude 适配**：两种档位都加 `--permission-prompts none`，无人应答时不挂起；`full_auto` 保持 `auto`（带分类器保护），沙箱节点可用 `agent_options.claude_code.full_auto_mode = bypassPermissions` 切换；daemon 支持 `policy.extra_paths` 补齐后台服务的 `PATH`。
+- [x] **U-14 原子写**：`WriteJSONAtomic` 写临时文件后 `fsync` 再重命名。
 
 ## 4. V0.2 百台批量与安全治理
 

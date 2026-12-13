@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"agentfleet/adapters/fake"
 	"agentfleet/daemon"
 	"agentfleet/daemon/runner"
@@ -283,6 +285,11 @@ func TestEndToEnd(t *testing.T) {
 	n.stop(t)
 	e.waitPresence(cfg.NodeID, proto.PresenceOffline)
 	e.do("POST", "/v1/api/sessions/"+s1.ID+"/messages", proto.SendMessageRequest{Text: "after restart"}, &turn)
+	// U-12: a second follow-up while the first is still queued is refused
+	// at the hub instead of producing a turn the node will reject.
+	if code := e.do("POST", "/v1/api/sessions/"+s1.ID+"/messages", proto.SendMessageRequest{Text: "too eager"}, nil); code != http.StatusConflict {
+		t.Fatalf("second queued follow-up: want 409, got %d", code)
+	}
 	s3 := dispatch("queued while daemon down", "")
 	n = e.startDaemon(np)
 	e.waitTurn(s1.ID, turn.ID)
@@ -356,12 +363,53 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 
+	// 13. GUI stream auth (U-03): single-use tickets, no tokens in URLs.
+	e.checkStreamAuth(cursor)
+
 	// Clean shutdown: stop remaining sessions so runners exit.
 	for _, id := range []string{s1.ID, s3.ID} {
 		e.do("POST", "/v1/api/sessions/"+id+"/stop", nil, &proto.Session{})
 		e.waitState(id, proto.SessionStopped)
 	}
 	n.stop(t)
+}
+
+func (e *env) checkStreamAuth(cursor uint64) {
+	t := e.t
+	t.Helper()
+	wsURL := "ws" + strings.TrimPrefix(e.url, "http") + "/v1/api/stream"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if _, resp, err := websocket.Dial(ctx, fmt.Sprintf("%s?after=0&token=%s", wsURL, token), nil); err == nil ||
+		resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("?token= must be rejected: %v", err)
+	}
+	var tk proto.WSTicketResponse
+	if code := e.do("POST", "/v1/api/ws-ticket", nil, &tk); code != http.StatusCreated || tk.Ticket == "" {
+		t.Fatalf("ws-ticket: %d %+v", code, tk)
+	}
+	url := fmt.Sprintf("%s?after=%d&ticket=%s", wsURL, cursor-1, tk.Ticket)
+	c, _, err := websocket.Dial(ctx, url, nil)
+	if err != nil {
+		t.Fatalf("stream with ticket: %v", err)
+	}
+	_, frame, err := c.Read(ctx)
+	c.CloseNow()
+	var page proto.SyncResponse
+	if err != nil || json.Unmarshal(frame, &page) != nil || len(page.Changes) == 0 || page.Changes[0].HubSeq != cursor {
+		t.Fatalf("first frame: %v %s", err, frame)
+	}
+	if _, _, err := websocket.Dial(ctx, url, nil); err == nil {
+		t.Fatal("a ws ticket must be single-use")
+	}
+	// A browser on another origin cannot ride on a ticket (CSWSH guard).
+	var tk2 proto.WSTicketResponse
+	e.do("POST", "/v1/api/ws-ticket", nil, &tk2)
+	if _, _, err := websocket.Dial(ctx, wsURL+"?ticket="+tk2.Ticket, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"https://evil.example"}}}); err == nil {
+		t.Fatal("cross-origin WebSocket must be refused")
+	}
 }
 
 func (e *env) waitTurn(sessionID, turnID string) {

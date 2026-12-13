@@ -111,7 +111,7 @@ func (*Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapte
 	cmd.Dir = spec.Workdir
 	cmd.Env = append(os.Environ(), spec.Env...)
 	cmd.Stdin = strings.NewReader(spec.Prompt)
-	proc.Prepare(cmd)
+	proc.Prepare(cmd, true)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return adapters.TurnResult{}, err

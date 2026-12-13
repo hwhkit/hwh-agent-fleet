@@ -5,11 +5,14 @@ package proc
 
 import "os/exec"
 
-// Prepare configures cmd so that KillTree can reach every descendant, and
-// makes context cancellation kill the whole tree. Call before cmd.Start.
-func Prepare(cmd *exec.Cmd) {
+// Prepare configures cmd so that KillTree can reach every descendant. For a
+// cmd built with exec.CommandContext it also makes cancellation kill the
+// whole tree (pass withContext=true). Call before cmd.Start.
+func Prepare(cmd *exec.Cmd, withContext bool) {
 	prepare(cmd)
-	cmd.Cancel = func() error { return KillTree(cmd) }
+	if withContext {
+		cmd.Cancel = func() error { return KillTree(cmd) }
+	}
 }
 
 // KillTree forcibly terminates cmd's process and its descendants.

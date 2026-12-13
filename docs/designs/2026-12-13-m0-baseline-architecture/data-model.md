@@ -108,4 +108,5 @@ erDiagram
 | `allowed_agents` | 空 = 全部已探测到的 | 不在列表中的 Agent 不上报、不执行 |
 | `max_autonomy` | `full_auto` | 设为 `gated` 时强制所有会话走审批 |
 | `max_concurrent_sessions` | 0 = 不限 | 超出时 `session.start` 返回 `rejected(policy_denied)` |
+| `extra_paths` | — | 追加到 `PATH` 最前面的目录（支持 `~` 与 `$VAR`）。后台服务拿不到登录 shell 的 `PATH`，用它让 daemon 找到 `~/.local/bin`、nvm、Homebrew 下的 Agent CLI |
 | `agent_options` | — | 按 Agent 传递参数，例如 `{"claude_code": {"full_auto_mode": "acceptEdits", "allowed_tools": "Read,Grep"}}` |解析在 Hub 派发时完成，节点在接受时再次封顶校验。

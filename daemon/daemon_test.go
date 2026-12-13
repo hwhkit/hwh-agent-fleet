@@ -56,6 +56,8 @@ func TestReconcileOnDaemonStart(t *testing.T) {
 		{runner.Meta{State: proto.SessionRunning, TurnInFlight: "turn_1"}, true, proto.SessionRunning, true},
 		{runner.Meta{State: proto.SessionRunning, TurnInFlight: "turn_1"}, false, proto.SessionLost, false},
 		{runner.Meta{State: proto.SessionIdle}, false, proto.SessionIdle, false},
+		{runner.Meta{State: proto.SessionStopping}, false, proto.SessionStopped, false},
+		{runner.Meta{State: proto.SessionStopping}, true, proto.SessionStopping, true},
 	}
 	for _, c := range cases {
 		got, attach := runner.ReconcileOnDaemonStart(c.meta, c.alive)

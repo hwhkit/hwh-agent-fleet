@@ -129,13 +129,13 @@ sequenceDiagram
 
 | `kind` | `body` | 节点处理 |
 |---|---|---|
-| `session.start` | `{agent_kind, project{id,vcs_remote,path?}, workdir_mode(in_place\|worktree), instruction, autonomy, native_resume_id?, env_allow[]}` | 校验 policy → 启动 runner → 首回合 |
-| `session.send` | `{turn_id, text}` | 追加指令：会话须为 `idle`/`awaiting_input`/`failed` |
+| `session.start` | `{agent_kind, project{id,vcs_remote,path?}, workdir_mode(in_place\|worktree), turn_id, instruction, autonomy, native_resume_id?, env_allow[]}` | 校验 policy → 启动 runner → 首回合 |
+| `session.send` | `{turn_id, text}` | 追加指令：会话须为 `idle`/`awaiting_input`/`failed`；同一会话同时最多一个未完成回合（Hub 侧先行拦截，见 §5.1） |
 | `session.interrupt` | `{}` | 中断当前回合 → `idle(outcome=interrupted)` |
 | `session.stop` | `{}` | 结束会话并释放 runner → `stopped` |
 | `session.resume` | `{}` | 对 `lost` 会话用原生 resume 重新拉起 |
 | `session.adopt` | `{native_session_id, agent_kind, workdir}` | 把被动观测的会话转为托管 |
-| `approval.decide` | `{approval_id, decision(approve\|deny), note?}` | 回传给 Agent |
+| `approval.decide` | `{approval_id, decision(approve\|deny), note?}` | 经 runner 控制通道回传给 Adapter（`note` 全链路透传） |
 | `node.configure` | `{labels?, heartbeat_sec?, observe?}` | 热更新（受 policy 封顶） |
 | `node.upgrade` | `{version, url, sha256, signature}` | 进入 Upgrade 状态机 |
 | `noop` | `{reason}` | 仅确认 |
@@ -171,7 +171,7 @@ sequenceDiagram
 
 ## 5. GUI ↔ Hub API
 
-鉴权：`Authorization: Bearer <operator token>`；浏览器无法给 WebSocket 设置请求头，因此 `/v1/api/stream` 也接受 `?token=`。创建类写操作（派发、追加指令、新建机器组/目标组/项目）支持 `Idempotency-Key`，24 小时内的重复请求直接返回首次的响应，并带上 `Idempotent-Replayed: true`。派发还可以用客户端预生成的 `dsp_` id 实现幂等。
+鉴权：`Authorization: Bearer <operator token>`，**令牌只能放在请求头，绝不出现在 URL 中**（V0.1，评审 U-03）。浏览器无法给 WebSocket 设置请求头，所以先 `POST /v1/api/ws-ticket` 换取 60 秒内有效、只能用一次的票据，再连 `/v1/api/stream?ticket=`；非浏览器客户端也可以直接在请求头带 Bearer。WebSocket 握手校验 `Origin` 必须与 `Host` 一致（不带 `Origin` 的非浏览器客户端放行）。创建类写操作（派发、追加指令、新建机器组/目标组/项目）支持 `Idempotency-Key`，24 小时内的重复请求直接返回首次的响应，并带上 `Idempotent-Replayed: true`。派发还可以用客户端预生成的 `dsp_` id 实现幂等。
 
 ### 5.1 资源
 
@@ -179,13 +179,14 @@ sequenceDiagram
 |---|---|---|
 | GET | `/v1/api/snapshot` | 全量快照 + `hub_seq`（首次打开或游标过期时） |
 | GET | `/v1/api/sync?after=<hub_seq>&limit=500` | 增量变更流 `{changes[], next, has_more}`；游标早于保留窗口 → `410 cursor_expired` |
-| GET(WS) | `/v1/api/stream?after=<hub_seq>` | 先补发再实时推送；每帧是一个 `SyncResponse`；空闲 25 秒发一次 ping |
+| POST | `/v1/api/ws-ticket` | 签发一次性 WebSocket 票据 `{ticket, expires_at}`（60 秒） |
+| GET(WS) | `/v1/api/stream?after=<hub_seq>&ticket=<ticket>` | 先补发再实时推送；每帧是一个 `SyncResponse`；空闲 25 秒发一次 ping |
 | GET | `/v1/api/nodes` `/nodes/{id}` `/machine-groups` `/goal-groups` `/projects` `/approvals`（待决） | 列表 / 详情 |
 | GET | `/v1/api/sessions?goal=&mgrp=&node=&agent=&project=&state=&attention=&unread=` | 多维筛选 |
 | GET | `/v1/api/sessions/{id}` `/sessions/{id}/turns` `/sessions/{id}/messages?turn=` | 详情 |
 | GET | `/v1/api/inbox` | 按注意力分桶的计数与列表 |
 | POST | `/v1/api/dispatches` | 派发：`{id?, instruction, target, autonomy?, goal_group_id?, workdir_mode?, ttl_sec?}`。`ttl_sec` 省略表示一直等节点上线；过期后指令变为 `expired`，会话变为 `failed`。离线不算跳过原因；被跳过的节点（已隔离、未安装该 Agent、项目在该节点没有检出位置）在 `skipped[]` 中返回 |
-| POST | `/v1/api/sessions/{id}/messages` | 追加指令 |
+| POST | `/v1/api/sessions/{id}/messages` | 追加指令；已有排队或执行中的回合时返回 `409 conflict`（`details.reason = turn_in_flight`） |
 | POST | `/v1/api/sessions/{id}/interrupt` `/stop` `/resume` `/read` | 控制（`/adopt` 在 M2）。对 `pending` 会话执行 stop 由 Hub 直接取消，不会下发到节点 |
 | POST | `/v1/api/approvals/{id}/decision` | `{decision, note?}` |
 | POST | `/v1/api/machine-groups` `/goal-groups` `/projects` | 新建 |
@@ -193,7 +194,7 @@ sequenceDiagram
 | POST | `/v1/api/projects/{id}/locations` | `{node_id, path}` 添加检出位置 |
 | PATCH | `/v1/api/nodes/{id}` | `{name?, labels?, admin_state?}`：cordon / uncordon / revoke（revoke 会立即断开连接） |
 | POST | `/v1/api/enroll-tokens` | 生成纳管令牌与一键安装命令 |
-| GET | `/v1/api/nodes/{id}/rpc/{method}` | RPC 代理（git diff 等，M2；节点离线时返回 503） |
+| POST | `/v1/api/nodes/{id}/rpc/{method}` | RPC 代理（git diff 等；节点离线时返回 503） |
 | GET | `/`、`/healthz` | 内嵌 Web 控制台；健康检查 |
 
 ### 5.2 错误格式
