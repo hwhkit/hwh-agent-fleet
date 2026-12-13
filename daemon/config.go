@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -23,11 +24,27 @@ type Config struct {
 
 // Policy is policy.json: local hard limits the hub cannot override (ADR D8).
 type Policy struct {
-	AllowedProjectRoots []string          `json:"allowed_project_roots"` // empty = home dir only
-	AllowedAgents       []proto.AgentKind `json:"allowed_agents"`        // empty = all detected
-	MaxAutonomy         proto.Autonomy    `json:"max_autonomy"`          // default full_auto
-	AllowTerminal       bool              `json:"allow_terminal"`
-	MaxConcurrent       int               `json:"max_concurrent_sessions"`
+	AllowedProjectRoots []string                              `json:"allowed_project_roots"` // empty = any existing directory
+	AllowedAgents       []proto.AgentKind                     `json:"allowed_agents"`        // empty = all detected
+	MaxAutonomy         proto.Autonomy                        `json:"max_autonomy"`          // default full_auto
+	AllowTerminal       bool                                  `json:"allow_terminal"`
+	MaxConcurrent       int                                   `json:"max_concurrent_sessions"` // 0 = unlimited
+	AgentOptions        map[proto.AgentKind]map[string]string `json:"agent_options,omitempty"` // e.g. claude_code.full_auto_mode
+}
+
+// PathAllowed reports whether dir is under one of the allowed roots.
+func (p Policy) PathAllowed(dir string) bool {
+	if len(p.AllowedProjectRoots) == 0 {
+		return true
+	}
+	clean := filepath.Clean(dir)
+	for _, root := range p.AllowedProjectRoots {
+		rel, err := filepath.Rel(filepath.Clean(root), clean)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p Policy) AgentAllowed(k proto.AgentKind) bool {
@@ -109,17 +126,4 @@ func (i *Identity) PublicKey() string {
 // SignChallenge produces hello.auth.sig (docs/protocol.md §3).
 func (i *Identity) SignChallenge(nonce, nodeID string, hubTime time.Time) string {
 	return base64.RawURLEncoding.EncodeToString(ed25519.Sign(i.priv, proto.AuthSigningPayload(nonce, nodeID, hubTime)))
-}
-
-// VerifyChallenge is used by the hub; lives here to keep sign/verify adjacent.
-func VerifyChallenge(pubKey, sig, nonce, nodeID string, hubTime time.Time) bool {
-	pk, err := base64.RawURLEncoding.DecodeString(pubKey)
-	if err != nil || len(pk) != ed25519.PublicKeySize {
-		return false
-	}
-	s, err := base64.RawURLEncoding.DecodeString(sig)
-	if err != nil {
-		return false
-	}
-	return ed25519.Verify(pk, proto.AuthSigningPayload(nonce, nodeID, hubTime), s)
 }

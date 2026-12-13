@@ -1,0 +1,706 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"agentfleet/proto"
+)
+
+const sessionCols = `id, node_id, project_id, agent_kind, goal_group_id, dispatch_id, origin, title, state,
+	state_version, autonomy, native_session_id, workdir, worktree, last_turn_outcome, summary, unread, usage,
+	created_at, updated_at`
+
+func scanSession(r scanner) (proto.Session, error) {
+	var s proto.Session
+	var goal, dsp, native, wt, usage sql.NullString
+	var created, updated string
+	err := r.Scan(&s.ID, &s.NodeID, &s.ProjectID, &s.AgentKind, &goal, &dsp, &s.Origin, &s.Title, &s.State,
+		&s.StateVersion, &s.Autonomy, &native, &s.Workdir, &wt, &s.LastTurnOutcome, &s.Summary, &s.Unread, &usage,
+		&created, &updated)
+	if err != nil {
+		return s, err
+	}
+	s.GoalGroupID, s.DispatchID, s.NativeSessionID = goal.String, dsp.String, native.String
+	if wt.Valid {
+		s.Worktree = &proto.Worktree{}
+		_ = json.Unmarshal([]byte(wt.String), s.Worktree)
+	}
+	if usage.Valid {
+		s.Usage = &proto.Usage{}
+		_ = json.Unmarshal([]byte(usage.String), s.Usage)
+	}
+	s.CreatedAt, s.UpdatedAt = parseTime(created), parseTime(updated)
+	return s, nil
+}
+
+func (t *txn) session(id string) (proto.Session, error) {
+	s, err := scanSession(t.row(`SELECT `+sessionCols+` FROM sessions WHERE id = ?`, id))
+	if isNoRows(err) {
+		return s, notFound("session", id)
+	}
+	return s, err
+}
+
+func (t *txn) insertSession(s proto.Session) error {
+	_, err := t.exec(`INSERT INTO sessions(`+sessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		s.ID, s.NodeID, s.ProjectID, s.AgentKind, nullStr(s.GoalGroupID), nullStr(s.DispatchID), s.Origin, s.Title,
+		s.State, s.StateVersion, s.Autonomy, nullStr(s.NativeSessionID), s.Workdir, nil, s.LastTurnOutcome,
+		s.Summary, s.Unread, nil, s.CreatedAt.Format(time.RFC3339Nano), s.UpdatedAt.Format(time.RFC3339Nano))
+	if err != nil {
+		return err
+	}
+	return t.change(proto.EntitySession, s.ID, proto.OpUpsert, s)
+}
+
+// saveSession writes all mutable fields and emits a change.
+func (t *txn) saveSession(s *proto.Session) error {
+	s.UpdatedAt = time.Now().UTC()
+	var wt, usage any
+	if s.Worktree != nil {
+		wt = mustJSON(s.Worktree)
+	}
+	if s.Usage != nil {
+		usage = mustJSON(s.Usage)
+	}
+	_, err := t.exec(`UPDATE sessions SET state = ?, state_version = ?, native_session_id = ?, workdir = ?, worktree = ?,
+		last_turn_outcome = ?, summary = ?, unread = ?, usage = ?, title = ?, updated_at = ? WHERE id = ?`,
+		s.State, s.StateVersion, nullStr(s.NativeSessionID), s.Workdir, wt, s.LastTurnOutcome, s.Summary, s.Unread,
+		usage, s.Title, s.UpdatedAt.Format(time.RFC3339Nano), s.ID)
+	if err != nil {
+		return err
+	}
+	return t.change(proto.EntitySession, s.ID, proto.OpUpsert, s)
+}
+
+// hubTransition is a hub-authoritative session transition (pending / cancel).
+func (t *txn) hubTransition(s *proto.Session, to proto.SessionState, reason string) error {
+	if err := proto.SessionMachine.Check(s.State, to); err != nil {
+		return err
+	}
+	s.State = to
+	if to == proto.SessionFailed || to == proto.SessionStopped {
+		s.Unread = true
+	}
+	if reason != "" {
+		s.Summary = reason
+	}
+	return t.saveSession(s)
+}
+
+// ---------------------------------------------------------------------------
+// commands (hub side)
+
+func (t *txn) enqueueCommand(nodeID string, c proto.CommandPayload) (uint64, error) {
+	var seq uint64
+	if err := t.row(`SELECT next_cseq FROM nodes WHERE id = ?`, nodeID).Scan(&seq); err != nil {
+		return 0, err
+	}
+	if _, err := t.exec(`UPDATE nodes SET next_cseq = ? WHERE id = ?`, seq+1, nodeID); err != nil {
+		return 0, err
+	}
+	var deadline any
+	if c.Deadline != nil {
+		deadline = c.Deadline.UTC().Format(time.RFC3339Nano)
+	}
+	body := string(c.Body)
+	if body == "" {
+		body = "{}"
+	}
+	if _, err := t.exec(`INSERT INTO commands(id, node_id, seq, session_id, kind, body, state, deadline, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?)`, c.CommandID, nodeID, seq, nullStr(c.SessionID), c.Kind, body,
+		proto.CommandQueued, deadline, now()); err != nil {
+		return 0, err
+	}
+	t.wakeNode(nodeID)
+	return seq, nil
+}
+
+// ---------------------------------------------------------------------------
+// dispatch
+
+// CreateDispatch resolves the target selector and fans out sessions + start
+// commands in one transaction. Re-posting the same dispatch id is idempotent.
+func (s *SQLite) CreateDispatch(ctx context.Context, req proto.CreateDispatchRequest, actor string) (proto.CreateDispatchResponse, error) {
+	var resp proto.CreateDispatchResponse
+	if strings.TrimSpace(req.Instruction) == "" {
+		return resp, badRequest("instruction is required")
+	}
+	if req.Target.AgentKind == "" || req.Target.ProjectID == "" {
+		return resp, badRequest("target.agent_kind and target.project_id are required")
+	}
+	if req.WorkdirMode == "" {
+		req.WorkdirMode = proto.WorkdirInPlace
+	}
+	if req.WorkdirMode != proto.WorkdirInPlace {
+		return resp, &proto.APIError{Code: proto.ErrUnsupported, Message: "workdir_mode worktree arrives in M3"}
+	}
+	if req.ID == "" {
+		req.ID = proto.NewID(proto.PrefixDispatch)
+	} else if err := proto.ParseID(req.ID, proto.PrefixDispatch); err != nil {
+		return resp, badRequest(err.Error())
+	}
+
+	err := s.tx(ctx, func(t *txn) error {
+		// Idempotency: same id returns the original result.
+		var existing string
+		if err := t.row(`SELECT id FROM dispatches WHERE id = ?`, req.ID).Scan(&existing); err == nil {
+			return t.loadDispatchResponse(req.ID, &resp)
+		}
+		project, err := t.project(req.Target.ProjectID)
+		if err != nil {
+			return err
+		}
+		var goal proto.GoalGroup
+		if req.GoalGroupID != "" {
+			if goal, err = t.goalGroup(req.GoalGroupID); err != nil {
+				return err
+			}
+		}
+		nodes, err := t.resolveTargets(req.Target)
+		if err != nil {
+			return err
+		}
+		locs := map[string]string{}
+		for _, l := range project.Locations {
+			if _, ok := locs[l.NodeID]; !ok {
+				locs[l.NodeID] = l.Path
+			}
+		}
+		autonomy := proto.ResolveAutonomy(req.Autonomy, goal.DefaultAutonomy, project.DefaultAutonomy, "")
+		nowT := time.Now().UTC()
+		var deadline *time.Time
+		if req.TTLSec > 0 {
+			d := nowT.Add(time.Duration(req.TTLSec) * time.Second)
+			deadline = &d
+		}
+		d := proto.Dispatch{ID: req.ID, Instruction: req.Instruction, Target: req.Target, Autonomy: req.Autonomy,
+			WorkdirMode: req.WorkdirMode, GoalGroupID: req.GoalGroupID, CreatedBy: actor, CreatedAt: nowT}
+
+		type plan struct {
+			node proto.Node
+			path string
+		}
+		var plans []plan
+		for _, n := range nodes {
+			skip := func(code proto.ErrorCode, reason string) {
+				resp.Skipped = append(resp.Skipped, proto.SkippedTarget{NodeID: n.ID, Code: code, Reason: reason})
+			}
+			switch {
+			case n.AdminState != proto.NodeActive:
+				skip(proto.ErrForbidden, "node is "+string(n.AdminState))
+			case n.Agents != nil && !hasAgent(n.Agents, req.Target.AgentKind):
+				skip(proto.ErrUnsupported, string(req.Target.AgentKind)+" not installed")
+			case locs[n.ID] == "":
+				skip(proto.ErrUnsupported, "project has no location on this node")
+			default:
+				plans = append(plans, plan{n, locs[n.ID]})
+			}
+		}
+		if req.Target.MaxNodes > 0 && len(plans) > req.Target.MaxNodes {
+			plans = plans[:req.Target.MaxNodes]
+		}
+		if len(plans) == 0 {
+			return &proto.APIError{Code: proto.ErrUnsupported, Message: "no node matched the target",
+				Details: map[string]any{"skipped": resp.Skipped}}
+		}
+
+		if _, err := t.exec(`INSERT INTO dispatches(id, instruction, target, autonomy, workdir_mode, goal_group_id, created_by, created_at)
+			VALUES (?,?,?,?,?,?,?,?)`, d.ID, d.Instruction, mustJSON(d.Target), d.Autonomy, d.WorkdirMode,
+			nullStr(d.GoalGroupID), d.CreatedBy, d.CreatedAt.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+		if err := t.change(proto.EntityDispatch, d.ID, proto.OpUpsert, d); err != nil {
+			return err
+		}
+		resp.Dispatch = d
+		for _, p := range plans {
+			sess := proto.Session{ID: proto.NewID(proto.PrefixSession), NodeID: p.node.ID, ProjectID: project.ID,
+				AgentKind: req.Target.AgentKind, GoalGroupID: req.GoalGroupID, DispatchID: d.ID,
+				Origin: proto.OriginManaged, Title: titleOf(req.Instruction), State: proto.SessionPending,
+				Autonomy: autonomy, Workdir: p.path, CreatedAt: nowT, UpdatedAt: nowT}
+			if err := t.insertSession(sess); err != nil {
+				return err
+			}
+			turnID := proto.NewID(proto.PrefixTurn)
+			cmd, err := proto.NewCommand(proto.CmdSessionStart, sess.ID, proto.SessionStartBody{
+				AgentKind: sess.AgentKind, Project: proto.ProjectRef{ID: project.ID, VCSRemote: project.VCSRemote, Path: p.path},
+				WorkdirMode: req.WorkdirMode, TurnID: turnID, Instruction: req.Instruction, Autonomy: autonomy})
+			if err != nil {
+				return err
+			}
+			cmd.Deadline = deadline
+			if err := t.insertTurn(proto.Turn{ID: turnID, SessionID: sess.ID, Index: 1, CommandID: cmd.CommandID, Input: req.Instruction}); err != nil {
+				return err
+			}
+			if _, err := t.enqueueCommand(p.node.ID, cmd); err != nil {
+				return err
+			}
+			resp.Sessions = append(resp.Sessions, sess)
+		}
+		return t.audit(actor, "dispatch.created", proto.EntityDispatch, d.ID, map[string]any{"sessions": len(resp.Sessions)})
+	})
+	return resp, err
+}
+
+func (t *txn) loadDispatchResponse(id string, resp *proto.CreateDispatchResponse) error {
+	var target, created string
+	var goal sql.NullString
+	d := &resp.Dispatch
+	if err := t.row(`SELECT id, instruction, target, autonomy, workdir_mode, goal_group_id, created_by, created_at FROM dispatches WHERE id = ?`, id).
+		Scan(&d.ID, &d.Instruction, &target, &d.Autonomy, &d.WorkdirMode, &goal, &d.CreatedBy, &created); err != nil {
+		return err
+	}
+	_ = json.Unmarshal([]byte(target), &d.Target)
+	d.GoalGroupID, d.CreatedAt = goal.String, parseTime(created)
+	rows, err := t.query(`SELECT `+sessionCols+` FROM sessions WHERE dispatch_id = ? ORDER BY id`, id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		s, err := scanSession(rows)
+		if err != nil {
+			return err
+		}
+		resp.Sessions = append(resp.Sessions, s)
+	}
+	return rows.Err()
+}
+
+// resolveTargets: union within each list, intersection across non-empty fields.
+func (t *txn) resolveTargets(sel proto.TargetSelector) ([]proto.Node, error) {
+	rows, err := t.query(`SELECT ` + nodeCols + ` FROM nodes ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	var all []proto.Node
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		all = append(all, n)
+	}
+	rows.Close()
+
+	var inGroups map[string]bool
+	if len(sel.MachineGroupIDs) > 0 {
+		inGroups = map[string]bool{}
+		for _, g := range sel.MachineGroupIDs {
+			mg, err := t.machineGroup(g)
+			if err != nil {
+				return nil, err
+			}
+			for _, n := range mg.NodeIDs {
+				inGroups[n] = true
+			}
+		}
+	}
+	var inIDs map[string]bool
+	if len(sel.NodeIDs) > 0 {
+		inIDs = map[string]bool{}
+		for _, n := range sel.NodeIDs {
+			inIDs[n] = true
+		}
+	}
+	var out []proto.Node
+	for _, n := range all {
+		if n.AdminState == proto.NodeRevoked {
+			continue
+		}
+		if inGroups != nil && !inGroups[n.ID] || inIDs != nil && !inIDs[n.ID] {
+			continue
+		}
+		match := true
+		for k, v := range sel.Labels {
+			if n.Labels[k] != v {
+				match = false
+			}
+		}
+		if match {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+func hasAgent(agents []proto.AgentInstall, k proto.AgentKind) bool {
+	for _, a := range agents {
+		if a.Kind == k {
+			return true
+		}
+	}
+	return false
+}
+
+func titleOf(instr string) string {
+	line := strings.TrimSpace(strings.SplitN(strings.TrimSpace(instr), "\n", 2)[0])
+	r := []rune(line)
+	if len(r) > 80 {
+		return string(r[:79]) + "…"
+	}
+	return line
+}
+
+// ---------------------------------------------------------------------------
+// turns
+
+const turnCols = `id, session_id, idx, command_id, input, started_at, ended_at, outcome, summary`
+
+func scanTurn(r scanner) (proto.Turn, error) {
+	var tr proto.Turn
+	var cmd, started, ended sql.NullString
+	err := r.Scan(&tr.ID, &tr.SessionID, &tr.Index, &cmd, &tr.Input, &started, &ended, &tr.Outcome, &tr.Summary)
+	tr.CommandID, tr.StartedAt, tr.EndedAt = cmd.String, parseTimePtr(started), parseTimePtr(ended)
+	return tr, err
+}
+
+func (t *txn) insertTurn(tr proto.Turn) error {
+	if _, err := t.exec(`INSERT INTO turns(id, session_id, idx, command_id, input) VALUES (?,?,?,?,?)`,
+		tr.ID, tr.SessionID, tr.Index, nullStr(tr.CommandID), tr.Input); err != nil {
+		return err
+	}
+	return t.change(proto.EntityTurn, tr.ID, proto.OpUpsert, tr)
+}
+
+func (t *txn) turn(id string) (proto.Turn, error) {
+	tr, err := scanTurn(t.row(`SELECT `+turnCols+` FROM turns WHERE id = ?`, id))
+	if isNoRows(err) {
+		return tr, notFound("turn", id)
+	}
+	return tr, err
+}
+
+func (t *txn) nextTurnIndex(sessionID string) (int, error) {
+	var n int
+	err := t.row(`SELECT COALESCE(MAX(idx), 0) + 1 FROM turns WHERE session_id = ?`, sessionID).Scan(&n)
+	return n, err
+}
+
+func (s *SQLite) ListTurns(ctx context.Context, sessionID string) ([]proto.Turn, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+turnCols+` FROM turns WHERE session_id = ? ORDER BY idx`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []proto.Turn{}
+	for rows.Next() {
+		tr, err := scanTurn(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, tr)
+	}
+	return out, rows.Err()
+}
+
+// ---------------------------------------------------------------------------
+// session operations
+
+// FollowUp appends a turn and enqueues session.send.
+func (s *SQLite) FollowUp(ctx context.Context, sessionID, text, actor string) (proto.Turn, error) {
+	var tr proto.Turn
+	if strings.TrimSpace(text) == "" {
+		return tr, badRequest("text is required")
+	}
+	err := s.tx(ctx, func(t *txn) error {
+		sess, err := t.session(sessionID)
+		if err != nil {
+			return err
+		}
+		if sess.Origin != proto.OriginManaged {
+			return &proto.APIError{Code: proto.ErrConflict, Message: "observed sessions are read-only; adopt first"}
+		}
+		if !proto.AcceptsFollowUp(sess.State) {
+			return &proto.TransitionError{Machine: "Session", From: string(sess.State), To: string(proto.SessionRunning)}
+		}
+		idx, err := t.nextTurnIndex(sessionID)
+		if err != nil {
+			return err
+		}
+		tr = proto.Turn{ID: proto.NewID(proto.PrefixTurn), SessionID: sessionID, Index: idx, Input: text}
+		cmd, err := proto.NewCommand(proto.CmdSessionSend, sessionID, proto.SessionSendBody{TurnID: tr.ID, Text: text})
+		if err != nil {
+			return err
+		}
+		tr.CommandID = cmd.CommandID
+		if err := t.insertTurn(tr); err != nil {
+			return err
+		}
+		if _, err := t.enqueueCommand(sess.NodeID, cmd); err != nil {
+			return err
+		}
+		return t.audit(actor, "session.send", proto.EntitySession, sessionID, nil)
+	})
+	return tr, err
+}
+
+// SessionAction handles interrupt | stop | resume | read.
+func (s *SQLite) SessionAction(ctx context.Context, sessionID, action, actor string) (proto.Session, error) {
+	var sess proto.Session
+	err := s.tx(ctx, func(t *txn) error {
+		var err error
+		if sess, err = t.session(sessionID); err != nil {
+			return err
+		}
+		if action == "read" {
+			sess.Unread = false
+			return t.saveSession(&sess)
+		}
+		if sess.Origin != proto.OriginManaged {
+			return &proto.APIError{Code: proto.ErrConflict, Message: "observed sessions are read-only; adopt first"}
+		}
+		var kind proto.CommandKind
+		switch action {
+		case "interrupt":
+			if !proto.SessionMachine.Can(sess.State, proto.SessionIdle) || sess.State == proto.SessionPending {
+				return &proto.TransitionError{Machine: "Session", From: string(sess.State), To: string(proto.SessionIdle)}
+			}
+			kind = proto.CmdSessionInterrupt
+		case "stop":
+			if sess.State == proto.SessionPending {
+				// Hub-authoritative: cancel the undelivered start command if still queued.
+				res, err := t.exec(`UPDATE commands SET state = ?, finished_at = ? WHERE session_id = ? AND state = ?`,
+					proto.CommandCanceled, now(), sessionID, proto.CommandQueued)
+				if err != nil {
+					return err
+				}
+				if n, _ := res.RowsAffected(); n > 0 {
+					t.wakeNode(sess.NodeID) // replaced by noop on the wire
+					_ = t.audit(actor, "session.stop", proto.EntitySession, sessionID, "canceled before delivery")
+					return t.hubTransition(&sess, proto.SessionStopped, "已在送达前取消")
+				}
+			}
+			if sess.State == proto.SessionStopped || sess.State == proto.SessionStopping {
+				return nil
+			}
+			kind = proto.CmdSessionStop
+		case "resume":
+			if sess.State != proto.SessionLost {
+				return &proto.TransitionError{Machine: "Session", From: string(sess.State), To: string(proto.SessionStarting)}
+			}
+			kind = proto.CmdSessionResume
+		default:
+			return badRequest("unknown action " + action)
+		}
+		cmd, err := proto.NewCommand(kind, sessionID, proto.EmptyBody{})
+		if err != nil {
+			return err
+		}
+		if _, err := t.enqueueCommand(sess.NodeID, cmd); err != nil {
+			return err
+		}
+		return t.audit(actor, "session."+action, proto.EntitySession, sessionID, nil)
+	})
+	return sess, err
+}
+
+func (s *SQLite) GetSession(ctx context.Context, id string) (proto.Session, error) {
+	sess, err := scanSession(s.db.QueryRowContext(ctx, `SELECT `+sessionCols+` FROM sessions WHERE id = ?`, id))
+	if isNoRows(err) {
+		return sess, notFound("session", id)
+	}
+	return sess, err
+}
+
+func statesFor(a proto.Attention) []proto.SessionState {
+	var out []proto.SessionState
+	for _, st := range proto.SessionMachine.States() {
+		if proto.AttentionOf(st) == a {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+func (s *SQLite) ListSessions(ctx context.Context, f proto.SessionFilter) ([]proto.Session, error) {
+	var where []string
+	var args []any
+	add := func(cond string, v ...any) { where = append(where, cond); args = append(args, v...) }
+	if f.GoalGroupID != "" {
+		add("goal_group_id = ?", f.GoalGroupID)
+	}
+	if f.MachineGroupID != "" {
+		add("node_id IN (SELECT node_id FROM machine_group_members WHERE group_id = ?)", f.MachineGroupID)
+	}
+	if f.NodeID != "" {
+		add("node_id = ?", f.NodeID)
+	}
+	if f.AgentKind != "" {
+		add("agent_kind = ?", f.AgentKind)
+	}
+	if f.ProjectID != "" {
+		add("project_id = ?", f.ProjectID)
+	}
+	if f.State != "" {
+		add("state = ?", f.State)
+	}
+	if f.Origin != "" {
+		add("origin = ?", f.Origin)
+	}
+	if f.Unread != nil {
+		add("unread = ?", *f.Unread)
+	}
+	if f.Attention != "" {
+		sts := statesFor(f.Attention)
+		ph := strings.TrimSuffix(strings.Repeat("?,", len(sts)), ",")
+		cond := fmt.Sprintf("state IN (%s)", ph)
+		for _, st := range sts {
+			args = append(args, st)
+		}
+		where = append(where, cond)
+	}
+	q := `SELECT ` + sessionCols + ` FROM sessions`
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	q += " ORDER BY updated_at DESC LIMIT 1000"
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []proto.Session{}
+	for rows.Next() {
+		sess, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}
+
+// SessionEvents returns the archived transcript-ish events for the detail drawer.
+func (s *SQLite) SessionEvents(ctx context.Context, sessionID, turnID string, limit int) ([]proto.EventPayload, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 500
+	}
+	q := `SELECT id, kind, session_id, command_id, at, body FROM events WHERE session_id = ?
+		AND kind IN ('session.message','plan.update','git.summary','approval.requested','turn.started','turn.completed')`
+	args := []any{sessionID}
+	if turnID != "" {
+		q += ` AND json_extract(body, '$.turn_id') = ?`
+		args = append(args, turnID)
+	}
+	q += ` ORDER BY seq DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []proto.EventPayload{}
+	for rows.Next() {
+		var e proto.EventPayload
+		var sid, cid sql.NullString
+		var at, body string
+		if err := rows.Scan(&e.EventID, &e.Kind, &sid, &cid, &at, &body); err != nil {
+			return nil, err
+		}
+		e.SessionID, e.CommandID, e.At, e.Body = sid.String, cid.String, parseTime(at), json.RawMessage(body)
+		out = append(out, e)
+	}
+	// newest-first query, oldest-first result
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, rows.Err()
+}
+
+// ---------------------------------------------------------------------------
+// approvals
+
+const approvalCols = `id, session_id, turn_id, tool, summary, detail, state, decided_by, decided_at, created_at`
+
+func scanApproval(r scanner) (proto.Approval, error) {
+	var a proto.Approval
+	var turn, by, at sql.NullString
+	var created string
+	err := r.Scan(&a.ID, &a.SessionID, &turn, &a.Tool, &a.Summary, &a.Detail, &a.State, &by, &at, &created)
+	a.TurnID, a.DecidedBy, a.DecidedAt, a.CreatedAt = turn.String, proto.DecisionSource(by.String), parseTimePtr(at), parseTime(created)
+	return a, err
+}
+
+func (t *txn) approval(id string) (proto.Approval, error) {
+	a, err := scanApproval(t.row(`SELECT `+approvalCols+` FROM approvals WHERE id = ?`, id))
+	if isNoRows(err) {
+		return a, notFound("approval", id)
+	}
+	return a, err
+}
+
+func (t *txn) resolveApproval(a *proto.Approval, to proto.ApprovalState, by proto.DecisionSource) error {
+	if err := proto.ApprovalMachine.Check(a.State, to); err != nil {
+		return err
+	}
+	nowT := time.Now().UTC()
+	a.State, a.DecidedBy, a.DecidedAt = to, by, &nowT
+	if _, err := t.exec(`UPDATE approvals SET state = ?, decided_by = ?, decided_at = ? WHERE id = ?`,
+		to, by, nowT.Format(time.RFC3339Nano), a.ID); err != nil {
+		return err
+	}
+	return t.change(proto.EntityApproval, a.ID, proto.OpUpsert, a)
+}
+
+// DecideApproval: first writer wins; a late decision returns 409.
+func (s *SQLite) DecideApproval(ctx context.Context, id string, req proto.ApprovalDecisionRequest, actor string) (proto.Approval, error) {
+	var a proto.Approval
+	err := s.tx(ctx, func(t *txn) error {
+		var err error
+		if a, err = t.approval(id); err != nil {
+			return err
+		}
+		if a.State != proto.ApprovalPending {
+			return conflict("approval already " + string(a.State))
+		}
+		to := proto.ApprovalApproved
+		switch req.Decision {
+		case proto.DecisionApprove:
+		case proto.DecisionDeny:
+			to = proto.ApprovalDenied
+		default:
+			return badRequest("decision must be approve or deny")
+		}
+		if err := t.resolveApproval(&a, to, proto.DecidedByUser); err != nil {
+			return err
+		}
+		sess, err := t.session(a.SessionID)
+		if err != nil {
+			return err
+		}
+		cmd, err := proto.NewCommand(proto.CmdApprovalDecide, a.SessionID,
+			proto.ApprovalDecideBody{ApprovalID: id, Decision: req.Decision, Note: req.Note})
+		if err != nil {
+			return err
+		}
+		if _, err := t.enqueueCommand(sess.NodeID, cmd); err != nil {
+			return err
+		}
+		return t.audit(actor, "approval."+string(req.Decision), proto.EntityApproval, id, req.Note)
+	})
+	return a, err
+}
+
+func (s *SQLite) PendingApprovals(ctx context.Context) ([]proto.Approval, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+approvalCols+` FROM approvals WHERE state = 'pending' ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []proto.Approval{}
+	for rows.Next() {
+		a, err := scanApproval(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}

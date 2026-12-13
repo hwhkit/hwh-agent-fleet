@@ -105,11 +105,12 @@ type GoalGroup struct {
 }
 
 type Project struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	VCSRemote       string   `json:"vcs_remote,omitempty"` // normalized; identity key when present
-	DefaultBranch   string   `json:"default_branch,omitempty"`
-	DefaultAutonomy Autonomy `json:"default_autonomy,omitempty"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	VCSRemote       string            `json:"vcs_remote,omitempty"` // normalized; identity key when present
+	DefaultBranch   string            `json:"default_branch,omitempty"`
+	DefaultAutonomy Autonomy          `json:"default_autonomy,omitempty"`
+	Locations       []ProjectLocation `json:"locations,omitempty"`
 }
 
 type ProjectLocation struct {

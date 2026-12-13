@@ -1,0 +1,406 @@
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"agentfleet/proto"
+)
+
+type ctxKey int
+
+const actorKey ctxKey = 0
+
+func actor(r *http.Request) string {
+	if a, ok := r.Context().Value(actorKey).(string); ok {
+		return a
+	}
+	return "unknown"
+}
+
+// auth enforces operator bearer tokens. Browsers cannot set headers on a
+// WebSocket, so ?token= is accepted as well.
+func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if tok == "" {
+			tok = r.URL.Query().Get("token")
+		}
+		name, ok := s.store.CheckAPIToken(r.Context(), tok)
+		if tok == "" || !ok {
+			writeError(w, &proto.APIError{Code: proto.ErrUnauthorized, Message: "invalid or missing bearer token"})
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), actorKey, "operator:"+name)))
+	}
+}
+
+// idempotent replays the stored response for a repeated Idempotency-Key.
+func (s *Server) idempotent(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key := r.Header.Get("Idempotency-Key")
+		if key == "" {
+			next(w, r)
+			return
+		}
+		if status, body, ok := s.store.GetIdempotent(r.Context(), key); ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Idempotent-Replayed", "true")
+			w.WriteHeader(status)
+			w.Write(body)
+			return
+		}
+		rec := &recorder{ResponseWriter: w, status: http.StatusOK}
+		next(rec, r)
+		if rec.status < 500 {
+			_ = s.store.PutIdempotent(r.Context(), key, rec.status, rec.buf.Bytes())
+		}
+	}
+}
+
+type recorder struct {
+	http.ResponseWriter
+	status int
+	buf    bytes.Buffer
+}
+
+func (r *recorder) WriteHeader(c int)           { r.status = c; r.ResponseWriter.WriteHeader(c) }
+func (r *recorder) Write(b []byte) (int, error) { r.buf.Write(b); return r.ResponseWriter.Write(b) }
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeError renders the standard error envelope; FSM violations map to 409.
+func writeError(w http.ResponseWriter, err error) {
+	var ae *proto.APIError
+	var te *proto.TransitionError
+	switch {
+	case errors.As(err, &ae):
+	case errors.As(err, &te):
+		ae = &proto.APIError{Code: proto.ErrInvalidTransition, Message: te.Error(),
+			Details: map[string]any{"machine": te.Machine, "from": te.From, "to": te.To}}
+	default:
+		ae = &proto.APIError{Code: proto.ErrInternal, Message: err.Error()}
+	}
+	writeJSON(w, ae.Code.HTTPStatus(), proto.ErrorResponse{Error: *ae})
+}
+
+func decode(r *http.Request, v any) error {
+	b, err := io.ReadAll(io.LimitReader(r.Body, proto.MaxFrameBytes))
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return &proto.APIError{Code: proto.ErrBadRequest, Message: "invalid JSON: " + err.Error()}
+	}
+	return nil
+}
+
+// respond writes v (or the error) with the given success status.
+func respond(w http.ResponseWriter, status int, v any, err error) {
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, status, v)
+}
+
+func filterFrom(r *http.Request) proto.SessionFilter {
+	q := r.URL.Query()
+	f := proto.SessionFilter{GoalGroupID: q.Get("goal"), MachineGroupID: q.Get("mgrp"), NodeID: q.Get("node"),
+		AgentKind: proto.AgentKind(q.Get("agent")), ProjectID: q.Get("project"), State: proto.SessionState(q.Get("state")),
+		Attention: proto.Attention(q.Get("attention")), Origin: proto.SessionOrigin(q.Get("origin"))}
+	if u := q.Get("unread"); u != "" {
+		b := u == "true" || u == "1"
+		f.Unread = &b
+	}
+	return f
+}
+
+func uintParam(r *http.Request, name string) uint64 {
+	v, _ := strconv.ParseUint(r.URL.Query().Get(name), 10, 64)
+	return v
+}
+
+// ---------------------------------------------------------------------------
+// node plane
+
+func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
+	var req proto.EnrollRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	n, err := s.store.Enroll(r.Context(), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	s.log.Info("node enrolled", "node", n.ID, "hostname", n.Hostname)
+	writeJSON(w, http.StatusCreated, proto.EnrollResponse{NodeID: n.ID, HubURL: s.cfg.PublicURL, HeartbeatSec: s.cfg.HeartbeatSec})
+}
+
+func (s *Server) handleCreateEnrollToken(w http.ResponseWriter, r *http.Request) {
+	var req proto.CreateEnrollTokenRequest
+	if r.ContentLength != 0 {
+		if err := decode(r, &req); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	tok, exp, err := s.store.CreateEnrollToken(r.Context(), req)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	cmd := "fleet-daemon enroll --hub " + s.cfg.PublicURL + " --token " + tok
+	writeJSON(w, http.StatusCreated, proto.CreateEnrollTokenResponse{Token: tok, ExpiresAt: exp, InstallCommand: map[string]string{
+		"linux":   cmd + " && fleet-daemon run",
+		"darwin":  cmd + " && fleet-daemon run",
+		"windows": strings.Replace(cmd, "fleet-daemon", "fleet-daemon.exe", 1) + "; fleet-daemon.exe run",
+	}})
+}
+
+// ---------------------------------------------------------------------------
+// sync
+
+func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
+	snap, err := s.store.Snapshot(r.Context())
+	respond(w, http.StatusOK, snap, err)
+}
+
+func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	resp, err := s.store.ChangesAfter(r.Context(), uintParam(r, "after"), limit)
+	respond(w, http.StatusOK, resp, err)
+}
+
+// handleStream pushes the change feed over a WebSocket: first catch-up from
+// ?after=, then live. Each frame is a proto.SyncResponse.
+func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{"*"}})
+	if err != nil {
+		return
+	}
+	defer ws.CloseNow()
+	ctx := ws.CloseRead(r.Context()) // we never expect client messages
+	cursor := uintParam(r, "after")
+	for {
+		sig := s.changeSignal() // grab before querying to avoid missing a change
+		for {
+			resp, err := s.store.ChangesAfter(ctx, cursor, 500)
+			if err != nil {
+				return
+			}
+			if len(resp.Changes) > 0 {
+				b, _ := json.Marshal(resp)
+				wctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				err = ws.Write(wctx, websocket.MessageText, b)
+				cancel()
+				if err != nil {
+					return
+				}
+				cursor = resp.Next
+			}
+			if !resp.HasMore {
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-sig:
+		case <-time.After(25 * time.Second):
+			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := ws.Ping(pctx)
+			cancel()
+			if err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
+	resp, err := s.store.Inbox(r.Context(), filterFrom(r))
+	respond(w, http.StatusOK, resp, err)
+}
+
+// ---------------------------------------------------------------------------
+// nodes & groups & projects
+
+func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.ListNodes(r.Context())
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.GetNode(r.Context(), r.PathValue("id"))
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
+	var req proto.UpdateNodeRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	n, err := s.store.UpdateNode(r.Context(), r.PathValue("id"), actor(r), req)
+	if err == nil && n.AdminState == proto.NodeRevoked {
+		if nc := s.liveNode(n.ID); nc != nil {
+			nc.ws.Close(proto.CloseRevoked, "revoked")
+		}
+	}
+	respond(w, http.StatusOK, n, err)
+}
+
+func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
+	if s.liveNode(r.PathValue("id")) == nil {
+		writeError(w, &proto.APIError{Code: proto.ErrNodeOffline, Message: "node is offline"})
+		return
+	}
+	writeError(w, &proto.APIError{Code: proto.ErrUnsupported, Message: "rpc arrives in M2"})
+}
+
+func (s *Server) handleListMachineGroups(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.ListMachineGroups(r.Context())
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleCreateMachineGroup(w http.ResponseWriter, r *http.Request) {
+	var req proto.CreateMachineGroupRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.CreateMachineGroup(r.Context(), req)
+	respond(w, http.StatusCreated, v, err)
+}
+
+func (s *Server) handleSetMembers(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		NodeIDs []string `json:"node_ids"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.SetMachineGroupMembers(r.Context(), r.PathValue("id"), req.NodeIDs)
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleListGoalGroups(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.ListGoalGroups(r.Context())
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleCreateGoalGroup(w http.ResponseWriter, r *http.Request) {
+	var req proto.CreateGoalGroupRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.CreateGoalGroup(r.Context(), req)
+	respond(w, http.StatusCreated, v, err)
+}
+
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.ListProjects(r.Context())
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	var req proto.CreateProjectRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.CreateProject(r.Context(), req)
+	respond(w, http.StatusCreated, v, err)
+}
+
+func (s *Server) handleAddLocation(w http.ResponseWriter, r *http.Request) {
+	var req proto.AddProjectLocationRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.AddProjectLocation(r.Context(), r.PathValue("id"), req)
+	respond(w, http.StatusOK, v, err)
+}
+
+// ---------------------------------------------------------------------------
+// sessions, dispatch, approvals
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.ListSessions(r.Context(), filterFrom(r))
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.GetSession(r.Context(), r.PathValue("id"))
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleListTurns(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.ListTurns(r.Context(), r.PathValue("id"))
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	v, err := s.store.SessionEvents(r.Context(), r.PathValue("id"), r.URL.Query().Get("turn"), limit)
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleFollowUp(w http.ResponseWriter, r *http.Request) {
+	var req proto.SendMessageRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.FollowUp(r.Context(), r.PathValue("id"), req.Text, actor(r))
+	respond(w, http.StatusAccepted, v, err)
+}
+
+func (s *Server) handleSessionAction(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.SessionAction(r.Context(), r.PathValue("id"), r.PathValue("action"), actor(r))
+	respond(w, http.StatusAccepted, v, err)
+}
+
+func (s *Server) handleDispatch(w http.ResponseWriter, r *http.Request) {
+	var req proto.CreateDispatchRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.CreateDispatch(r.Context(), req, actor(r))
+	respond(w, http.StatusCreated, v, err)
+}
+
+func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.PendingApprovals(r.Context())
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleDecision(w http.ResponseWriter, r *http.Request) {
+	var req proto.ApprovalDecisionRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.DecideApproval(r.Context(), r.PathValue("id"), req, actor(r))
+	respond(w, http.StatusOK, v, err)
+}

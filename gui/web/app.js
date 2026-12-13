@@ -1,0 +1,529 @@
+// agent-fleet console (M1). Talks only to the documented hub API
+// (docs/protocol.md §5): snapshot + change stream for state, REST for actions.
+// Everything rendered from the hub is escaped with esc().
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const S = {
+  token: localStorage.getItem("fleet.token") || "",
+  nodes: new Map(), mgroups: new Map(), goals: new Map(), projects: new Map(),
+  sessions: new Map(), approvals: new Map(),
+  cursor: 0, ws: null, wsRetry: 0,
+  filter: {}, selected: null,
+};
+
+// ---------------------------------------------------------------- labels
+const STATE_LABEL = {
+  pending: "排队中", starting: "启动中", running: "运行中", awaiting_approval: "待审批", awaiting_input: "待输入",
+  idle: "已完成", failed: "失败", lost: "已中断", stopping: "停止中", stopped: "已停止",
+};
+const BUCKETS = [
+  { key: "waiting", label: "待处理", color: "var(--waiting)" },
+  { key: "error", label: "异常", color: "var(--error)" },
+  { key: "completed", label: "已完成", color: "var(--done)" },
+  { key: "running", label: "进行中", color: "var(--running)" },
+];
+const AGENT_LABEL = { claude_code: "Claude Code", codex: "Codex", zcode: "Zcode", deepseek_harness: "DeepSeek Harness", pty: "PTY", fake: "Fake（测试）" };
+const attention = (st) =>
+  st === "awaiting_approval" || st === "awaiting_input" ? "waiting"
+  : st === "failed" || st === "lost" ? "error"
+  : st === "idle" || st === "stopped" ? "completed" : "running";
+const agentName = (k) => AGENT_LABEL[k] || k;
+const nodeName = (id) => S.nodes.get(id)?.name || id?.slice(-6) || "?";
+const projectName = (id) => S.projects.get(id)?.name || "?";
+const ago = (t) => {
+  const s = Math.max(0, (Date.now() - new Date(t)) / 1000);
+  if (s < 60) return "刚刚";
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+  return `${Math.floor(s / 86400)} 天前`;
+};
+const uuid = () => crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2);
+
+function toast(msg) {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = msg;
+  document.body.append(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+// ---------------------------------------------------------------- API
+async function api(method, path, body, headers = {}) {
+  const r = await fetch(path, {
+    method,
+    headers: { Authorization: "Bearer " + S.token, "Content-Type": "application/json", ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
+  if (r.status === 401) { showLogin("令牌无效或已失效"); throw new Error("unauthorized"); }
+  if (!r.ok) throw new Error(data?.error?.message || `HTTP ${r.status}`);
+  return data;
+}
+
+// ---------------------------------------------------------------- sync
+function upsert(map, list) { map.clear(); for (const x of list || []) map.set(x.id, x); }
+
+async function loadSnapshot() {
+  const snap = await api("GET", "/v1/api/snapshot");
+  upsert(S.nodes, snap.nodes); upsert(S.mgroups, snap.machine_groups); upsert(S.goals, snap.goal_groups);
+  upsert(S.projects, snap.projects); upsert(S.sessions, snap.sessions); upsert(S.approvals, snap.approvals);
+  S.cursor = snap.hub_seq;
+}
+
+const ENTITY_MAP = { node: "nodes", machine_group: "mgroups", goal_group: "goals", project: "projects", session: "sessions" };
+
+function applyChanges(resp) {
+  let touchedSelected = false;
+  for (const c of resp.changes) {
+    S.cursor = Math.max(S.cursor, c.hub_seq);
+    const key = ENTITY_MAP[c.entity];
+    if (key) {
+      if (c.op === "delete") S[key].delete(c.entity_id); else S[key].set(c.entity_id, c.data);
+    } else if (c.entity === "approval") {
+      if (c.data?.state === "pending") S.approvals.set(c.entity_id, c.data); else S.approvals.delete(c.entity_id);
+    }
+    if (S.selected && (c.entity_id === S.selected || c.data?.session_id === S.selected)) touchedSelected = true;
+  }
+  render();
+  if (touchedSelected) refreshDrawerSoon();
+}
+
+function connectStream() {
+  if (S.ws) S.ws.close();
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/v1/api/stream?after=${S.cursor}&token=${encodeURIComponent(S.token)}`);
+  S.ws = ws;
+  ws.onopen = () => { S.wsRetry = 0; setConn("live"); };
+  ws.onmessage = (ev) => applyChanges(JSON.parse(ev.data));
+  ws.onclose = () => {
+    if (S.ws !== ws) return;
+    setConn("down");
+    const delay = Math.min(30000, 1000 * 2 ** S.wsRetry++);
+    setTimeout(connectStream, delay);
+  };
+}
+
+function setConn(state) {
+  const el = $("#conn");
+  el.className = "conn " + state;
+  el.title = state === "live" ? `实时同步中（游标 ${S.cursor}）` : "同步断开，正在重连…";
+}
+
+// ---------------------------------------------------------------- filters
+function matches(s) {
+  const f = S.filter;
+  if (f.goal && s.goal_group_id !== f.goal) return false;
+  if (f.mgrp && !(S.mgroups.get(f.mgrp)?.node_ids || []).includes(s.node_id)) return false;
+  if (f.node && s.node_id !== f.node) return false;
+  if (f.agent && s.agent_kind !== f.agent) return false;
+  if (f.project && s.project_id !== f.project) return false;
+  return true;
+}
+
+const visible = () => [...S.sessions.values()].filter((s) => !(s.state === "stopped" && !s.unread));
+
+function renderSidebar() {
+  const sessions = visible();
+  const count = (pred) => sessions.filter(pred).length;
+  const facet = (key, id, label, n, extra = "") =>
+    `<div class="facet ${S.filter[key] === id ? "on" : ""}" data-facet="${key}" data-id="${esc(id)}">${extra}<span>${esc(label)}</span><span class="n">${n}</span></div>`;
+  const agents = new Set([...S.sessions.values()].map((s) => s.agent_kind));
+  for (const n of S.nodes.values()) for (const a of n.agents || []) agents.add(a.kind);
+  const active = Object.values(S.filter).some(Boolean);
+  $("#sidebar").innerHTML = `
+    ${active ? `<button class="clear" data-action="clear-filter">清除筛选</button>` : ""}
+    <h3>目标组</h3>
+    ${[...S.goals.values()].map((g) => facet("goal", g.id, g.name, count((s) => s.goal_group_id === g.id))).join("") || `<div class="facet muted">暂无</div>`}
+    <h3>机器组</h3>
+    ${[...S.mgroups.values()].map((g) => facet("mgrp", g.id, g.name, count((s) => g.node_ids.includes(s.node_id)))).join("") || `<div class="facet muted">暂无</div>`}
+    <h3>节点</h3>
+    ${[...S.nodes.values()].map((n) => facet("node", n.id, n.name, count((s) => s.node_id === n.id),
+      `<span class="dot ${n.presence}" title="${n.presence === "online" ? "在线" : "离线"}"></span>`)).join("") || `<div class="facet muted">尚未纳管节点</div>`}
+    <h3>智能体</h3>
+    ${[...agents].sort().map((a) => facet("agent", a, agentName(a), count((s) => s.agent_kind === a))).join("") || `<div class="facet muted">暂无</div>`}
+    <h3>项目</h3>
+    ${[...S.projects.values()].map((p) => facet("project", p.id, p.name, count((s) => s.project_id === p.id))).join("") || `<div class="facet muted">暂无</div>`}
+  `;
+}
+
+function card(s) {
+  const b = attention(s.state);
+  return `<div class="card ${S.selected === s.id ? "sel" : ""}" data-session="${s.id}">
+    ${s.unread ? `<span class="unread" title="有新结果"></span>` : ""}
+    <div class="title">${esc(s.title || "(无标题)")}</div>
+    <div class="meta">${esc(nodeName(s.node_id))} · ${esc(agentName(s.agent_kind))} · ${esc(projectName(s.project_id))}</div>
+    <div class="meta"><span class="badge b-${b}">${esc(STATE_LABEL[s.state] || s.state)}</span> ${esc(ago(s.updated_at))}</div>
+    ${s.summary ? `<div class="summary">${esc(s.summary)}</div>` : ""}
+  </div>`;
+}
+
+function renderBoard() {
+  const list = visible().filter(matches);
+  const cols = Object.fromEntries(BUCKETS.map((b) => [b.key, []]));
+  for (const s of list) cols[attention(s.state)].push(s);
+  for (const k in cols) cols[k].sort((a, b) => (b.unread - a.unread) || (new Date(b.updated_at) - new Date(a.updated_at)));
+  $("#board").innerHTML = BUCKETS.map((b) => `
+    <section class="col">
+      <div class="col-head"><span class="bar" style="background:${b.color}"></span>${b.label}<span class="n">${cols[b.key].length}</span></div>
+      ${cols[b.key].map(card).join("") || `<div class="empty">没有会话</div>`}
+    </section>`).join("");
+  $("#counts").innerHTML = BUCKETS.slice(0, 2).map((b) =>
+    cols[b.key].length ? `<span class="badge b-${b.key}">${b.label} ${cols[b.key].length}</span>` : "").join("");
+}
+
+function render() {
+  renderSidebar();
+  renderBoard();
+  if (S.selected) renderDrawerHead();
+}
+
+// ---------------------------------------------------------------- drawer
+let drawerData = { turns: [], events: [] };
+let refreshTimer = null;
+const refreshDrawerSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(loadDrawer, 250); };
+
+async function openSession(id) {
+  S.selected = id;
+  drawerData = { turns: [], events: [] };
+  $("#drawer").classList.remove("hidden");
+  render();
+  $("#drawer").innerHTML = `<div class="drawer-head" id="dh"></div><div class="drawer-body" id="db"><p class="muted">加载中…</p></div><div class="drawer-foot" id="df"></div>`;
+  renderDrawerHead();
+  await loadDrawer();
+  const s = S.sessions.get(id);
+  if (s?.unread) api("POST", `/v1/api/sessions/${id}/read`).catch(() => {});
+}
+
+function closeDrawer() {
+  S.selected = null;
+  $("#drawer").classList.add("hidden");
+  render();
+}
+
+async function loadDrawer() {
+  const id = S.selected;
+  if (!id) return;
+  try {
+    const [turns, events] = await Promise.all([
+      api("GET", `/v1/api/sessions/${id}/turns`),
+      api("GET", `/v1/api/sessions/${id}/messages?limit=1000`),
+    ]);
+    if (S.selected !== id) return;
+    drawerData = { turns, events };
+    renderDrawerBody();
+  } catch (e) { $("#db").innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+}
+
+function renderDrawerHead() {
+  const s = S.sessions.get(S.selected);
+  if (!s || !$("#dh")) return;
+  const st = s.state;
+  const can = {
+    interrupt: ["running", "awaiting_approval", "awaiting_input"].includes(st),
+    stop: !["stopped", "stopping"].includes(st),
+    resume: st === "lost",
+    send: ["idle", "awaiting_input", "failed"].includes(st),
+  };
+  const goal = s.goal_group_id ? S.goals.get(s.goal_group_id)?.name : "—";
+  $("#dh").innerHTML = `
+    <div class="row"><h2>${esc(s.title)}</h2><span class="badge b-${attention(st)}">${esc(STATE_LABEL[st] || st)}</span><button data-action="close-drawer" title="关闭">✕</button></div>
+    <dl class="kv">
+      <dt>节点</dt><dd>${esc(nodeName(s.node_id))} <span class="muted">${S.nodes.get(s.node_id)?.presence === "online" ? "在线" : "离线"}</span></dd>
+      <dt>智能体</dt><dd>${esc(agentName(s.agent_kind))} · ${s.autonomy === "full_auto" ? "全自动" : "关键节点审批"}</dd>
+      <dt>项目</dt><dd>${esc(projectName(s.project_id))} <span class="mono muted">${esc(s.workdir)}</span></dd>
+      <dt>目标组</dt><dd>${esc(goal)}</dd>
+      ${s.usage ? `<dt>用量</dt><dd>${s.usage.input_tokens} in / ${s.usage.output_tokens} out${s.usage.cost_usd ? ` · $${s.usage.cost_usd.toFixed(4)}` : ""}</dd>` : ""}
+      ${s.native_session_id ? `<dt>原生会话</dt><dd class="mono">${esc(s.native_session_id)}</dd>` : ""}
+    </dl>
+    <div class="actions">
+      <button data-action="interrupt" ${can.interrupt ? "" : "disabled"}>中断当前回合</button>
+      <button data-action="resume" ${can.resume ? "" : "disabled"}>恢复</button>
+      <button data-action="stop" class="danger" ${can.stop ? "" : "disabled"}>停止会话</button>
+    </div>`;
+  const pending = [...S.approvals.values()].filter((a) => a.session_id === s.id);
+  $("#df").innerHTML = `
+    ${pending.map((a) => `<div class="approval"><b>${esc(a.tool)}</b> 请求执行：${esc(a.summary)}
+      ${a.detail ? `<div class="mono muted">${esc(a.detail)}</div>` : ""}
+      <div class="actions"><button class="primary" data-action="approve" data-id="${a.id}">批准</button><button class="danger" data-action="deny" data-id="${a.id}">拒绝</button></div></div>`).join("")}
+    <textarea id="followup" placeholder="${can.send ? "追加指令…（Ctrl+Enter 发送）" : "当前状态不能追加指令"}" ${can.send ? "" : "disabled"}></textarea>
+    <div class="actions" style="justify-content:flex-end"><button class="primary" data-action="send" ${can.send ? "" : "disabled"}>发送</button></div>`;
+}
+
+function renderDrawerBody() {
+  const { turns, events } = drawerData;
+  const plan = [...events].reverse().find((e) => e.kind === "plan.update");
+  const byTurn = new Map();
+  for (const e of events) {
+    if (e.kind !== "session.message") continue;
+    const t = e.body.turn_id || "";
+    if (!byTurn.has(t)) byTurn.set(t, []);
+    byTurn.get(t).push(e.body);
+  }
+  const planHtml = plan ? `<div class="section-title">结构化进度</div><ul class="plan">${plan.body.items.map((i) =>
+    `<li class="${i.status}">${i.status === "done" ? "☑" : i.status === "in_progress" ? "▶" : "☐"} ${esc(i.text)}</li>`).join("")}</ul>` : "";
+  const msg = (m) => m.role === "tool"
+    ? `<div class="msg tool"><b>${esc(m.tool)}</b> ${esc(m.text)}</div>`
+    : m.role === "user" ? "" : `<div class="msg">${esc(m.text)}${m.truncated ? " <span class=muted>…（已截断）</span>" : ""}</div>`;
+  const turnHtml = turns.map((t) => `
+    <div class="turn">
+      <div class="turn-head">第 ${t.index} 回合 · ${t.started_at ? ago(t.started_at) : "等待节点认领"}${t.outcome ? ` · ${t.outcome === "success" ? "成功" : t.outcome === "interrupted" ? "已中断" : "出错"}` : ""}</div>
+      ${t.input ? `<div class="msg user">${esc(t.input)}</div>` : ""}
+      ${(byTurn.get(t.id) || []).map(msg).join("")}
+      ${t.ended_at && t.summary ? `<div class="section-title">结果</div><div class="result">${esc(t.summary)}</div>` : ""}
+    </div>`).join("");
+  $("#db").innerHTML = planHtml + `<div class="section-title">回合记录</div>` + (turnHtml || `<p class="muted">暂无</p>`);
+}
+
+async function sessionAction(action) {
+  const id = S.selected;
+  try {
+    if (action === "stop" && !confirm("停止这个会话？正在执行的回合会被中断。")) return;
+    await api("POST", `/v1/api/sessions/${id}/${action}`);
+    toast({ interrupt: "已发送中断", resume: "已请求恢复", stop: "已请求停止" }[action]);
+  } catch (e) { toast("操作失败：" + e.message); }
+}
+
+async function sendFollowUp() {
+  const box = $("#followup");
+  const text = box.value.trim();
+  if (!text) return;
+  try {
+    await api("POST", `/v1/api/sessions/${S.selected}/messages`, { text }, { "Idempotency-Key": uuid() });
+    box.value = "";
+    toast("指令已排队，节点在线后立即执行");
+    refreshDrawerSoon();
+  } catch (e) { toast("发送失败：" + e.message); }
+}
+
+async function decide(id, decision) {
+  try {
+    await api("POST", `/v1/api/approvals/${id}/decision`, { decision });
+    S.approvals.delete(id);
+    renderDrawerHead();
+  } catch (e) { toast("审批失败：" + e.message); }
+}
+
+// ---------------------------------------------------------------- dispatch
+function openDispatch() {
+  const dlg = $("#dlg-dispatch");
+  const agents = new Set(["claude_code", "codex"]);
+  for (const n of S.nodes.values()) for (const a of n.agents || []) agents.add(a.kind);
+  const checks = (items, name) => `<div class="checks">${items.map(([id, label]) =>
+    `<label><input type="checkbox" name="${name}" value="${esc(id)}" ${S.filter[name === "mgrp" ? "mgrp" : "node"] === id ? "checked" : ""}>${esc(label)}</label>`).join("") || `<span class="muted">暂无</span>`}</div>`;
+  dlg.innerHTML = `<form method="dialog" id="dispatch-form">
+    <div class="dlg-head"><h2>派发任务</h2></div>
+    <div class="dlg-body">
+      <label>指令</label><textarea name="instruction" required placeholder="例如：修复 CI 中失败的单元测试，并总结改动"></textarea>
+      <div class="grid2">
+        <div><label>项目</label><select name="project" required>${[...S.projects.values()].map((p) =>
+          `<option value="${p.id}" ${S.filter.project === p.id ? "selected" : ""}>${esc(p.name)}（${p.locations.length} 个检出位置）</option>`).join("")}</select></div>
+        <div><label>智能体</label><select name="agent">${[...agents].map((a) =>
+          `<option value="${a}" ${S.filter.agent === a ? "selected" : ""}>${esc(agentName(a))}</option>`).join("")}</select></div>
+        <div><label>目标组（可选）</label><select name="goal"><option value="">—</option>${[...S.goals.values()].map((g) =>
+          `<option value="${g.id}" ${S.filter.goal === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></div>
+        <div><label>自治档位</label><select name="autonomy"><option value="">继承（会话 &gt; 目标组 &gt; 项目 &gt; 默认）</option>
+          <option value="full_auto">全自动直跑</option><option value="gated">关键节点暂停审批</option></select></div>
+      </div>
+      <label>目标机器组（并集；与节点同时选择时取交集）</label>${checks([...S.mgroups.values()].map((g) => [g.id, g.name]), "mgrp")}
+      <label>目标节点</label>${checks([...S.nodes.values()].map((n) => [n.id, `${n.name}${n.presence === "online" ? "" : "（离线，将排队）"}`]), "node")}
+      <label>离线排队有效期（小时，留空为一直等待）</label><input name="ttl" type="number" min="1" step="1">
+      <p id="dispatch-msg" class="error"></p>
+    </div>
+    <div class="dlg-foot"><button value="cancel" formnovalidate>取消</button><button class="primary" id="dispatch-submit" value="ok">派发</button></div>
+  </form>`;
+  if (!S.projects.size) $("#dispatch-msg").textContent = "请先在「节点与配置 → 项目」中登记项目及其在节点上的路径。";
+  $("#dispatch-form").addEventListener("submit", async (ev) => {
+    if (ev.submitter?.value !== "ok") return;
+    ev.preventDefault();
+    const f = new FormData(ev.target);
+    const body = {
+      instruction: f.get("instruction"), autonomy: f.get("autonomy") || undefined, goal_group_id: f.get("goal") || undefined,
+      ttl_sec: f.get("ttl") ? Number(f.get("ttl")) * 3600 : undefined,
+      target: { agent_kind: f.get("agent"), project_id: f.get("project"), machine_group_ids: f.getAll("mgrp"), node_ids: f.getAll("node") },
+    };
+    $("#dispatch-submit").disabled = true;
+    try {
+      const r = await api("POST", "/v1/api/dispatches", body, { "Idempotency-Key": uuid() });
+      dlg.close();
+      toast(`已派发到 ${r.sessions.length} 个会话` + (r.skipped?.length ? `，跳过 ${r.skipped.length} 个节点` : ""));
+    } catch (e) {
+      $("#dispatch-msg").textContent = e.message;
+      $("#dispatch-submit").disabled = false;
+    }
+  });
+  dlg.showModal();
+}
+
+// ---------------------------------------------------------------- admin
+let adminTab = "nodes";
+
+function openAdmin(tab) {
+  if (tab) adminTab = tab;
+  const dlg = $("#dlg-admin");
+  const tabs = { nodes: "节点", mgroups: "机器组", goals: "目标组", projects: "项目", enroll: "纳管新机器" };
+  dlg.innerHTML = `<div class="dlg-head"><h2>节点与配置</h2><button data-action="close-admin">✕</button></div>
+    <div class="tabs">${Object.entries(tabs).map(([k, v]) => `<button data-tab="${k}" class="${adminTab === k ? "on" : ""}">${v}</button>`).join("")}</div>
+    <div class="dlg-body" id="admin-body">${adminBody()}</div>`;
+  if (!dlg.open) dlg.showModal();
+}
+
+const nodeChecks = (name) => `<div class="checks">${[...S.nodes.values()].map((n) =>
+  `<label><input type="checkbox" name="${name}" value="${n.id}">${esc(n.name)}</label>`).join("") || `<span class="muted">暂无节点</span>`}</div>`;
+
+function adminBody() {
+  switch (adminTab) {
+    case "nodes":
+      return `<table><tr><th>节点</th><th>系统</th><th>状态</th><th>智能体</th><th>Daemon</th><th></th></tr>
+        ${[...S.nodes.values()].map((n) => `<tr>
+          <td><span class="dot ${n.presence}" style="display:inline-block"></span> ${esc(n.name)}<div class="mono muted">${esc(n.id)}</div></td>
+          <td>${esc(n.os)}/${esc(n.arch)}</td>
+          <td>${n.presence === "online" ? "在线" : "离线"} · ${{ active: "正常", cordoned: "已隔离", revoked: "已吊销" }[n.admin_state]}</td>
+          <td>${(n.agents || []).map((a) => `${esc(agentName(a.kind))} <span class="muted">${esc(a.version)}</span>`).join("<br>") || "—"}</td>
+          <td class="mono">${esc(n.daemon_version)}</td>
+          <td>${n.admin_state === "active" ? `<button data-action="node-admin" data-id="${n.id}" data-to="cordoned">隔离</button>` : ""}
+              ${n.admin_state === "cordoned" ? `<button data-action="node-admin" data-id="${n.id}" data-to="active">恢复</button>` : ""}
+              ${n.admin_state !== "revoked" ? `<button class="danger" data-action="node-admin" data-id="${n.id}" data-to="revoked">吊销</button>` : ""}</td>
+        </tr>`).join("") || `<tr><td colspan="6" class="muted">尚未纳管节点，去「纳管新机器」生成令牌。</td></tr>`}</table>
+        <p class="muted">隔离：不再接收新会话，已有会话继续；吊销：拒绝该节点连接，不可撤销。</p>`;
+    case "mgroups":
+      return `<table><tr><th>机器组</th><th>成员</th></tr>${[...S.mgroups.values()].map((g) =>
+        `<tr><td>${esc(g.name)}<div class="muted">${esc(g.description)}</div></td><td>${g.node_ids.map((id) => esc(nodeName(id))).join("、") || "—"}</td></tr>`).join("")}</table>
+        <form data-form="mgroup"><div class="section-title">新建机器组</div>
+          <div class="grid2"><div><label>名称</label><input name="name" required></div><div><label>说明</label><input name="description"></div></div>
+          <label>成员</label>${nodeChecks("nodes")}<p><button class="primary">创建</button></p></form>`;
+    case "goals":
+      return `<table><tr><th>目标组</th><th>默认自治档位</th></tr>${[...S.goals.values()].map((g) =>
+        `<tr><td>${esc(g.name)}<div class="muted">${esc(g.description)}</div></td><td>${{ full_auto: "全自动", gated: "审批" }[g.default_autonomy] || "继承"}</td></tr>`).join("")}</table>
+        <form data-form="goal"><div class="section-title">新建目标组</div>
+          <div class="grid2"><div><label>名称</label><input name="name" required></div><div><label>默认自治档位</label>
+          <select name="default_autonomy"><option value="">继承</option><option value="full_auto">全自动直跑</option><option value="gated">关键节点审批</option></select></div></div>
+          <label>说明</label><input name="description"><p><button class="primary">创建</button></p></form>`;
+    case "projects": {
+      const nodesOpt = [...S.nodes.values()].map((n) => `<option value="${n.id}">${esc(n.name)}</option>`).join("");
+      return `<table><tr><th>项目</th><th>检出位置（节点 → 路径）</th></tr>${[...S.projects.values()].map((p) =>
+        `<tr><td>${esc(p.name)}<div class="mono muted">${esc(p.vcs_remote)}</div></td><td>${p.locations.map((l) =>
+          `${esc(nodeName(l.node_id))} → <span class="mono">${esc(l.path)}</span>`).join("<br>") || "—"}</td></tr>`).join("")}</table>
+        <form data-form="project"><div class="section-title">登记项目</div>
+          <div class="grid2"><div><label>名称</label><input name="name" required></div><div><label>Git 远端（可选，作为项目身份）</label><input name="vcs_remote"></div>
+          <div><label>首个检出节点</label><select name="node"><option value="">—</option>${nodesOpt}</select></div><div><label>该节点上的路径</label><input name="path" placeholder="/home/me/src/app"></div></div>
+          <p><button class="primary">登记</button></p></form>
+        <form data-form="location"><div class="section-title">为已有项目添加检出位置</div>
+          <div class="grid2"><div><label>项目</label><select name="project">${[...S.projects.values()].map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select></div>
+          <div><label>节点</label><select name="node">${nodesOpt}</select></div></div>
+          <label>路径</label><input name="path" required><p><button class="primary">添加</button></p></form>
+        <p class="muted">agent-fleet 不会在项目目录里写入任何文件，路径只保存在 Hub。</p>`;
+    }
+    case "enroll":
+      return `<form data-form="enroll"><p class="muted">生成一次性纳管令牌（默认 1 小时有效），在目标机器上执行下方命令即可接入。</p>
+          <label>自动加入的机器组</label><div class="checks">${[...S.mgroups.values()].map((g) =>
+            `<label><input type="checkbox" name="mgrp" value="${g.id}">${esc(g.name)}</label>`).join("") || `<span class="muted">暂无</span>`}</div>
+          <p><button class="primary">生成令牌</button></p></form><div id="enroll-out"></div>`;
+  }
+  return "";
+}
+
+async function submitAdminForm(form) {
+  const f = new FormData(form);
+  try {
+    switch (form.dataset.form) {
+      case "mgroup":
+        await api("POST", "/v1/api/machine-groups", { name: f.get("name"), description: f.get("description"), node_ids: f.getAll("nodes") });
+        break;
+      case "goal":
+        await api("POST", "/v1/api/goal-groups", { name: f.get("name"), description: f.get("description"), default_autonomy: f.get("default_autonomy") || undefined });
+        break;
+      case "project": {
+        const loc = f.get("node") && f.get("path") ? [{ node_id: f.get("node"), path: f.get("path") }] : [];
+        await api("POST", "/v1/api/projects", { name: f.get("name"), vcs_remote: f.get("vcs_remote") || undefined, locations: loc });
+        break;
+      }
+      case "location":
+        await api("POST", `/v1/api/projects/${f.get("project")}/locations`, { node_id: f.get("node"), path: f.get("path") });
+        break;
+      case "enroll": {
+        const r = await api("POST", "/v1/api/enroll-tokens", { machine_group_ids: f.getAll("mgrp") });
+        $("#enroll-out").innerHTML = `<div class="section-title">令牌（只显示一次，${esc(new Date(r.expires_at).toLocaleString())} 前有效）</div>
+          ${Object.entries(r.install_command).map(([os, cmd]) => `<label>${esc(os)}</label><div class="copybox">${esc(cmd)}</div>`).join("")}`;
+        return;
+      }
+    }
+    toast("已保存");
+    setTimeout(() => openAdmin(), 150); // re-render after the change stream lands
+  } catch (e) { toast("保存失败：" + e.message); }
+}
+
+async function nodeAdmin(id, to) {
+  if (to === "revoked" && !confirm("吊销后该节点将无法再连接，且不可撤销。继续？")) return;
+  try {
+    await api("PATCH", `/v1/api/nodes/${id}`, { admin_state: to });
+    setTimeout(() => openAdmin(), 150);
+  } catch (e) { toast("操作失败：" + e.message); }
+}
+
+// ---------------------------------------------------------------- events
+document.addEventListener("click", (ev) => {
+  const t = ev.target.closest("[data-action],[data-facet],[data-session],[data-tab]");
+  if (!t) return;
+  if (t.dataset.facet) {
+    const k = t.dataset.facet;
+    S.filter[k] = S.filter[k] === t.dataset.id ? undefined : t.dataset.id;
+    return render();
+  }
+  if (t.dataset.session) return openSession(t.dataset.session);
+  if (t.dataset.tab) return openAdmin(t.dataset.tab);
+  switch (t.dataset.action) {
+    case "clear-filter": S.filter = {}; return render();
+    case "close-drawer": return closeDrawer();
+    case "interrupt": case "stop": case "resume": return sessionAction(t.dataset.action);
+    case "send": return sendFollowUp();
+    case "approve": return decide(t.dataset.id, "approve");
+    case "deny": return decide(t.dataset.id, "deny");
+    case "close-admin": return $("#dlg-admin").close();
+    case "node-admin": return nodeAdmin(t.dataset.id, t.dataset.to);
+  }
+});
+document.addEventListener("submit", (ev) => {
+  if (ev.target.dataset.form) { ev.preventDefault(); submitAdminForm(ev.target); }
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey) && ev.target.id === "followup") sendFollowUp();
+  if (ev.key === "Escape" && S.selected && !document.querySelector("dialog[open]")) closeDrawer();
+});
+$("#btn-dispatch").onclick = openDispatch;
+$("#btn-admin").onclick = () => openAdmin();
+setInterval(() => S.sessions.size && renderBoard(), 60000); // refresh "x 分钟前"
+
+// ---------------------------------------------------------------- boot
+function showLogin(msg = "") {
+  $("#app").classList.add("hidden");
+  $("#login").classList.remove("hidden");
+  $("#login-error").textContent = msg;
+  if (S.ws) { const ws = S.ws; S.ws = null; ws.close(); }
+}
+
+$("#login-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  S.token = $("#login-token").value.trim();
+  localStorage.setItem("fleet.token", S.token);
+  boot();
+});
+
+async function boot() {
+  if (!S.token) return showLogin();
+  try {
+    await loadSnapshot();
+  } catch (e) {
+    if (e.message !== "unauthorized") showLogin("无法连接 Hub：" + e.message);
+    return;
+  }
+  $("#login").classList.add("hidden");
+  $("#app").classList.remove("hidden");
+  render();
+  connectStream();
+}
+
+boot();

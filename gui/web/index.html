@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-fleet 控制塔</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="login" class="login hidden">
+  <form id="login-form" class="login-card">
+    <h1>agent-fleet</h1>
+    <p class="muted">输入 Hub 的操作员令牌（启动 fleet-hub 时设置或打印）。</p>
+    <input id="login-token" type="password" placeholder="operator token" autocomplete="current-password" required>
+    <button class="primary" type="submit">进入控制塔</button>
+    <p id="login-error" class="error"></p>
+  </form>
+</div>
+
+<div id="app" class="app hidden">
+  <header class="topbar">
+    <div class="brand">agent-fleet <span class="muted">控制塔</span></div>
+    <div id="counts" class="counts"></div>
+    <div class="spacer"></div>
+    <span id="conn" class="conn" title="同步状态"></span>
+    <button id="btn-admin">节点与配置</button>
+    <button id="btn-dispatch" class="primary">派发任务</button>
+  </header>
+
+  <aside class="sidebar" id="sidebar"></aside>
+
+  <main class="board" id="board"></main>
+
+  <section id="drawer" class="drawer hidden" aria-label="会话详情"></section>
+</div>
+
+<dialog id="dlg-dispatch" class="dialog"></dialog>
+<dialog id="dlg-admin" class="dialog wide"></dialog>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

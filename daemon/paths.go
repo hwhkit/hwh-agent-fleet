@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"agentfleet/daemon/ipc"
 )
 
 const appDir = "agent-fleet"
@@ -18,7 +20,14 @@ type Paths struct {
 }
 
 // DefaultPaths resolves per-OS user-level directories (docs/architecture.md §8).
+//
+// AGENT_FLEET_HOME overrides everything with <home>/{config,state,data}; it is
+// meant for running several daemons on one machine (tests, demos).
 func DefaultPaths() (Paths, error) {
+	if home := os.Getenv("AGENT_FLEET_HOME"); home != "" {
+		return Paths{Config: filepath.Join(home, "config"), State: filepath.Join(home, "state"),
+			Data: filepath.Join(home, "data")}, nil
+	}
 	cfg, err := os.UserConfigDir()
 	if err != nil {
 		return Paths{}, err
@@ -64,14 +73,8 @@ func (p Paths) Worktree(project, session string) string {
 	return filepath.Join(p.Data, "worktrees", project, session)
 }
 
-// ControlSocket returns a short AF_UNIX path (< 100 bytes, macOS limit 104).
-func (p Paths) ControlSocket(sessionID string) string {
-	short := sessionID
-	if len(short) > 12 {
-		short = short[len(short)-12:]
-	}
-	return filepath.Join(p.State, "s", short+".sock")
-}
+// ControlSocket returns the runner control address (AF_UNIX path or named pipe).
+func (p Paths) ControlSocket(sessionID string) string { return ipc.Address(p.State, sessionID) }
 
 // EnsureDirs creates all directories with user-only permissions.
 func (p Paths) EnsureDirs() error {

@@ -22,10 +22,10 @@ func TestIdentitySignVerify(t *testing.T) {
 	}
 	now := time.Now()
 	sig := id.SignChallenge("nonce", "node_x", now)
-	if !VerifyChallenge(id.PublicKey(), sig, "nonce", "node_x", now) {
+	if !proto.VerifyAuthSignature(id.PublicKey(), sig, "nonce", "node_x", now) {
 		t.Fatal("valid signature rejected")
 	}
-	if VerifyChallenge(id.PublicKey(), sig, "nonce", "node_y", now) {
+	if proto.VerifyAuthSignature(id.PublicKey(), sig, "nonce", "node_y", now) {
 		t.Fatal("signature must bind node id")
 	}
 }

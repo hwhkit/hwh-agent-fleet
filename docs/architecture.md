@@ -34,7 +34,7 @@ flowchart LR
     R2["runner (sess B)"]
     A1["claude -p ..."]
     A2["codex exec ..."]
-    D -- "AF_UNIX 控制套接字<br/>+ events.jsonl" --> R1
+    D -- "本地控制通道（AF_UNIX / 命名管道）<br/>+ events.jsonl" --> R1
     D --> R2
     R1 --> A1
     R2 --> A2
@@ -108,8 +108,8 @@ sequenceDiagram
 ### 5.2 Daemon 重启 / 升级不杀任务
 
 1. runner 以脱离方式启动（Unix：`setsid`；Windows：`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`），不随 daemon 退出。
-2. 每个会话的状态目录：`<state>/sessions/<session_id>/{meta.json, events.jsonl, ctl.sock}`。
-3. daemon 启动时扫描该目录：pid 存活且控制套接字可连 → 重新接管；`events.jsonl` 从已持久化的读取偏移继续读；pid 不存在且回合未结束 → 上报 `session.state = lost`。
+2. 每个会话的状态目录：`<state>/sessions/<session_id>/{spec.json, meta.json, turn.json, events.jsonl, runner.log}`；控制通道地址见 `daemon/ipc`。
+3. daemon 启动时扫描该目录：控制通道可连 → 重新接管；`events.jsonl` 从已持久化的读取偏移继续读；pid 不存在且回合未结束 → 上报 `session.state = lost`。
 
 ### 5.3 审批（gated 档位）
 
@@ -120,10 +120,10 @@ Agent 请求权限 → Adapter 产出 `approval.request` → Session 进入 `awa
 
 | 约束 | 落地规则（代码评审检查项） |
 |---|---|
-| 受控机零污染 | daemon 单文件；只写 `UserConfigDir/agent-fleet` 与 `UserStateDir/agent-fleet`；用户态自启动（systemd --user / LaunchAgents / 计划任务“登录时”）；不监听 TCP 端口（AF_UNIX 套接字不是网络端口） |
+| 受控机零污染 | daemon 单文件；只写 `UserConfigDir/agent-fleet` 与 `UserStateDir/agent-fleet`；用户态自启动（systemd --user / LaunchAgents / 计划任务“登录时”）；不监听任何网络端口（本地控制通道：Linux/macOS 用 AF_UNIX，Windows 用仅限当前用户的命名管道） |
 | 业务仓零污染 | 任何代码不得在项目目录创建文件；worktree 放在 `<data>/worktrees/<project_id>/<session_id>`；项目元数据只存 Hub |
 | Agent 零魔改 | 只调用官方 CLI 的公开参数；复用本机已登录环境；从 `PATH` 探测 |
-| 进程解耦 | runner 与 daemon 进程组分离；daemon 与 runner 间只通过文件 + AF_UNIX 套接字交互 |
+| 进程解耦 | runner 与 daemon 进程组分离；daemon 与 runner 间只通过文件 + 本地控制通道交互（见 `daemon/ipc`） |
 | 心智最小侵入 | 自治档位 `full_auto` / `gated`，按 会话 > 目标组 > 项目 > 全局默认 逐级覆盖 |
 
 ## 7. 目录布局
@@ -174,6 +174,6 @@ agent-fleet/
 | 阶段 | 内容 |
 |---|---|
 | **M0 标准基线（当前）** | 文档 + `proto/` + 状态机表与测试 + 各组件骨架可编译 |
-| M1 闭环 | 纳管、连接状态机、可靠指令/事件流、Claude Code 适配器、最小 GUI（收件箱 + 详情 + 派发） |
+| **M1 闭环（已完成）** | 纳管、连接状态机、可靠指令/事件流、runner、Claude Code 适配器、内嵌 Web 控制台；`e2e/` 端到端测试覆盖离线排队、追加、审批、中断、重启、崩溃恢复、送达前取消与增量同步 |
 | M2 异构 | Codex / PTY 兜底适配器、被动观测本地会话、审批流 |
 | M3 运维 | 自更新灰度、worktree 并行、终端接管、Tauri 桌面端 |

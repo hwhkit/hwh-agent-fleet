@@ -90,4 +90,14 @@ erDiagram
 
 ## 4. 自治档位覆盖链
 
-`session.autonomy` > `goal_group.default_autonomy` > `project.default_autonomy` > 全局默认（`gated`），并且最终受节点 `policy.max_autonomy` 封顶。解析在 Hub 派发时完成，节点在接受时再次封顶校验。
+`session.autonomy` > `goal_group.default_autonomy` > `project.default_autonomy` > 全局默认（`gated`），并且最终受节点 `policy.max_autonomy` 封顶。
+
+## 5. 节点本地 policy（`policy.json`）
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `allowed_project_roots` | 空 = 任意已存在目录 | 会话 workdir 必须位于其中某个根目录下 |
+| `allowed_agents` | 空 = 全部已探测到的 | 不在列表中的 Agent 不上报、不执行 |
+| `max_autonomy` | `full_auto` | 设为 `gated` 时强制所有会话走审批 |
+| `max_concurrent_sessions` | 0 = 不限 | 超出时 `session.start` 返回 `rejected(policy_denied)` |
+| `agent_options` | — | 按 Agent 传递参数，例如 `{"claude_code": {"full_auto_mode": "acceptEdits", "allowed_tools": "Read,Grep"}}` |解析在 Hub 派发时完成，节点在接受时再次封顶校验。

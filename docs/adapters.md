@@ -5,7 +5,7 @@ Go 接口见 `adapters/adapter.go` 与 `daemon/runner/`。
 ## 1. 分层
 
 ```text
-daemon ──(AF_UNIX ctl.sock: JSON 行指令)──▶ runner ──▶ Adapter.RunTurn ──▶ Agent CLI 进程
+daemon ──(本地控制通道: JSON 行指令)──▶ runner ──▶ Adapter.RunTurn ──▶ Agent CLI 进程
    ▲                                          │
    └──────(tail events.jsonl: 规范化事件)──────┘
 ```
@@ -54,9 +54,9 @@ Adapter **不直接设置会话状态**；runner 根据规范化事件，用 `pr
 | `turn.completed{success\|interrupted}` | `running → idle` |
 | `turn.completed{error}` | `running → failed` |
 
-## 3. Runner 控制协议（ctl.sock）
+## 3. Runner 控制协议（本地控制通道）
 
-AF_UNIX 流套接字（Windows 10 1803+ 原生支持），每行一个 JSON：
+地址由 `daemon/ipc` 决定：Linux/macOS 为 `<state>/s/<session_id 后 12 位>.sock`（AF_UNIX，0600，路径 < 100 字节）；Windows 为命名管道 `\\.\pipe\agent-fleet-<state 目录哈希>-<session_id>`，DACL 只放行当前用户与 SYSTEM。（实测 Windows Server 2025 上 AF_UNIX 连接失败且套接字文件无法删除，因此 Windows 不使用 AF_UNIX。）每行一个 JSON：
 
 ```json
 {"id":"…","op":"send","text":"…","turn_id":"turn_…"}
@@ -68,24 +68,35 @@ AF_UNIX 流套接字（Windows 10 1803+ 原生支持），每行一个 JSON：
 
 响应：`{"id":"…","ok":true}` 或 `{"id":"…","ok":false,"error":"…"}`。指令执行结果以事件形式出现在 `events.jsonl`。
 
-套接字路径必须 < 100 字节（macOS 限制 104）：使用 `<state>/s/<session_id 后 12 位>.sock`。
+会话目录文件（runner 存活时由 runner 写，否则由 daemon 写；均为临时文件 + rename 的原子写）：
 
-`meta.json`：`{session_id, pid, started_at, agent_kind, native_session_id, state, turn_in_flight}`，runner 每次状态变化原子写入（写临时文件 + rename）。
+| 文件 | 内容 |
+|---|---|
+| `spec.json` | 静态规格：agent、workdir、生效自治档位（已按节点 policy 封顶）、`agent_options` |
+| `meta.json` | `{session_id, pid, started_at, agent_kind, native_session_id, state, state_version, turn_in_flight}` |
+| `turn.json` | 待执行回合 `{turn_id, text}`；runner 启动时读取并删除（启动、恢复、runner 不在时的追加指令都走它） |
+| `events.jsonl` | 规范化事件；daemon 按 `tail.offset` 增量读取，事件 ID 由 `session_id + rseq` 确定性生成，崩溃后重放会被 Hub 去重 |
+| `runner.log` | runner 的 stdout/stderr |
 
-## 4. 各 Agent 映射（v1 计划，以实际 CLI 版本验证为准）
+runner 空闲 30 分钟（`AGENT_FLEET_RUNNER_IDLE` 可调）后退出；下次 `session.send` 时 daemon 重新拉起，并通过原生会话 ID 恢复上下文。
+
+## 4. 各 Agent 映射
 
 | Agent | 回合调用 | 恢复 | 审批 | 观测 |
 |---|---|---|---|---|
-| Claude Code | `claude -p --output-format stream-json --verbose` + 指令 | `--resume <native_session_id>` | `full_auto`: `--permission-mode acceptEdits` + policy 允许的工具；`gated`: `--permission-prompt-tool`，由 runner 提供的本地 MCP 工具把请求转为 `approval.requested` | 读 `~/.claude/projects/*/*.jsonl` |
+| Claude Code（**已实现，按 2.1.302 验证**） | `claude -p --output-format stream-json --verbose`，指令走 stdin；首回合用 `--session-id <预分配 uuid>` | `--resume <native_session_id>` | `full_auto` → `--permission-mode auto`；`gated` → `--permission-mode manual --permission-prompts none`，被拒绝的工具调用计入回合摘要。节点 `policy.json` 的 `agent_options.claude_code` 可覆盖 `full_auto_mode` / `gated_mode` / `allowed_tools`。通过 host 权限协议实现的审批往返在 M2 | M2：读 `~/.claude/projects/*/*.jsonl` |
 | Codex | `codex exec --json` | `codex exec resume <id>` | 由 sandbox/approval 参数映射 | 读 `~/.codex/sessions` |
 | Zcode / DeepSeek Harness | 待调研其 headless/JSON 接口 | 视能力 | 视能力 | 视能力 |
 | PTY 兜底 | 在伪终端（Unix pty / Windows ConPTY）中运行任意 CLI | 无 | 无（只能人工接管终端） | 无 |
+| fake（测试用） | 进程内模拟：`sleep` / `fail` / `approve` 关键字驱动行为 | 是 | gated 下模拟审批 | 无；仅在 `AGENT_FLEET_FAKE=1` 时出现在节点清单中 |
+
+Claude 的 stream-json 要点（解析测试见 `adapters/claude/claude_test.go`）：`system/init` 带 `session_id`；`assistant.message.content[]` 中的 `text` 和 `tool_use` 分别转成助手消息和工具消息，其中 `TodoWrite` 转成 `plan.update`；`user` 中的 `tool_result` 转成工具结果；最后一行 `result` 带 `is_error`、`result`、`usage`、`total_cost_usd`、`permission_denials`。**注意：`subtype` 为 `success` 时 `is_error` 仍可能为 true**（实测 OAuth 过期时就是如此），因此结果以 `is_error` 为准。
 
 > Adapter 只使用公开 CLI 参数，不修改 Agent，不读取或转存其凭据文件；观测只读取会话记录用于展示。
 
 ## 5. 新增 Adapter 的检查清单
 
-1. 实现接口并在 `adapters/registry.go` 注册。
+1. 实现接口，在包的 `init()` 中调用 `adapters.Register`，并在 `cmd/fleet-daemon` 中导入该包。
 2. 如实声明 `Capabilities`。
 3. 用录制的原生输出做解析单元测试（`testdata/*.jsonl`）。
 4. 确认不在项目目录写文件、不泄露环境变量（仅透传 `env_allow`）。

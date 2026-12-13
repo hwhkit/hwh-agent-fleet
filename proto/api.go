@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// ===== Errors (docs/protocol.md §5.2) =====
+// ===== Errors (docs/protocol.md Â§5.2) =====
 
 type ErrorCode string
 
@@ -62,7 +62,7 @@ type ErrorResponse struct {
 	Error APIError `json:"error"`
 }
 
-// ===== Sync feed (docs/protocol.md §5.3) =====
+// ===== Sync feed (docs/protocol.md Â§5.3) =====
 
 type EntityType string
 
@@ -121,6 +121,7 @@ type CreateDispatchRequest struct {
 	Autonomy    Autonomy       `json:"autonomy,omitempty"`
 	WorkdirMode WorkdirMode    `json:"workdir_mode,omitempty"`
 	GoalGroupID string         `json:"goal_group_id,omitempty"`
+	TTLSec      int            `json:"ttl_sec,omitempty"` // 0 = wait for the node indefinitely
 }
 
 type CreateDispatchResponse struct {
@@ -189,4 +190,37 @@ type SessionFilter struct {
 	Attention      Attention     `json:"attention,omitempty"`
 	Unread         *bool         `json:"unread,omitempty"`
 	Origin         SessionOrigin `json:"origin,omitempty"`
+}
+
+// ===== Configuration requests (M1) =====
+
+type CreateProjectRequest struct {
+	Name            string            `json:"name"`
+	VCSRemote       string            `json:"vcs_remote,omitempty"`
+	DefaultBranch   string            `json:"default_branch,omitempty"`
+	DefaultAutonomy Autonomy          `json:"default_autonomy,omitempty"`
+	Locations       []ProjectLocation `json:"locations,omitempty"` // node_id + path
+}
+
+type AddProjectLocationRequest struct {
+	NodeID string `json:"node_id"`
+	Path   string `json:"path"`
+}
+
+type CreateMachineGroupRequest struct {
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	NodeIDs     []string `json:"node_ids,omitempty"`
+}
+
+type CreateGoalGroupRequest struct {
+	Name            string   `json:"name"`
+	Description     string   `json:"description,omitempty"`
+	DefaultAutonomy Autonomy `json:"default_autonomy,omitempty"`
+}
+
+type UpdateNodeRequest struct {
+	Name       *string           `json:"name,omitempty"`
+	Labels     map[string]string `json:"labels,omitempty"`
+	AdminState *NodeAdminState   `json:"admin_state,omitempty"`
 }

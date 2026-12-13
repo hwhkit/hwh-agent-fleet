@@ -40,8 +40,9 @@ type TurnSpec struct {
 	Workdir         string
 	Prompt          string
 	Autonomy        proto.Autonomy
-	NativeSessionID string   // empty on the first turn
-	Env             []string // already filtered by env_allow
+	NativeSessionID string            // empty on the first turn
+	Env             []string          // extra env vars, already filtered by env_allow
+	Options         map[string]string // per-agent options from node policy
 }
 
 // TurnResult is returned when a turn ends.

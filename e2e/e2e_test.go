@@ -1,0 +1,408 @@
+// Package e2e runs the hub, a real daemon and real detached runner processes
+// end to end. The test binary doubles as the runner executable.
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"agentfleet/adapters/fake"
+	"agentfleet/daemon"
+	"agentfleet/daemon/runner"
+	"agentfleet/hub"
+	"agentfleet/hub/store"
+	"agentfleet/proto"
+)
+
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "runner" {
+		os.Exit(runner.Main(os.Args[2:]))
+	}
+	os.Setenv("AGENT_FLEET_FAKE", "1")
+	os.Setenv("AGENT_FLEET_RUNNER_IDLE", "3s")
+	os.Exit(m.Run())
+}
+
+const token = "test-operator-token"
+
+type env struct {
+	t    *testing.T
+	url  string
+	root string
+	log  *slog.Logger
+}
+
+func (e *env) do(method, path string, body, out any) int {
+	e.t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, e.url+path, r)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if out != nil && resp.StatusCode < 300 {
+		if err := json.Unmarshal(b, out); err != nil {
+			e.t.Fatalf("%s %s: decode %s: %v", method, path, b, err)
+		}
+	}
+	if resp.StatusCode >= 300 && out != nil {
+		e.t.Fatalf("%s %s: HTTP %d %s", method, path, resp.StatusCode, b)
+	}
+	return resp.StatusCode
+}
+
+func (e *env) session(id string) proto.Session {
+	var s proto.Session
+	e.do("GET", "/v1/api/sessions/"+id, nil, &s)
+	return s
+}
+
+// waitState polls until the session reaches want (fails on timeout).
+func (e *env) waitState(id string, want proto.SessionState) proto.Session {
+	e.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	var s proto.Session
+	for time.Now().Before(deadline) {
+		if s = e.session(id); s.State == want {
+			return s
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	e.t.Fatalf("session %s: want %s, still %s (summary %q)", id, want, s.State, s.Summary)
+	return s
+}
+
+type node struct {
+	paths  daemon.Paths
+	cancel context.CancelFunc
+	done   chan error
+}
+
+func (e *env) startDaemon(p daemon.Paths) *node {
+	e.t.Helper()
+	exe, _ := os.Executable()
+	d, err := daemon.New(daemon.Options{Paths: p, Version: "e2e", Log: e.log,
+		RunnerCommand: func(dir, sock string) (*exec.Cmd, error) {
+			return exec.Command(exe, "runner", "--dir", dir, "--sock", sock), nil
+		}})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	n := &node{paths: p, cancel: cancel, done: make(chan error, 1)}
+	go func() { n.done <- d.Run(ctx) }()
+	return n
+}
+
+func (n *node) stop(t *testing.T) {
+	n.cancel()
+	select {
+	case <-n.done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("daemon did not stop")
+	}
+}
+
+func TestEndToEnd(t *testing.T) {
+	root, err := os.MkdirTemp("", "fleet-e2e-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { // runners may still hold files for a moment on Windows
+		for i := 0; i < 20 && os.RemoveAll(root) != nil; i++ {
+			time.Sleep(250 * time.Millisecond)
+		}
+	}()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if testing.Verbose() {
+		log = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	}
+
+	// --- hub
+	ctx := context.Background()
+	st, err := store.OpenSQLite(ctx, filepath.Join(root, "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.EnsureAPIToken(ctx, "admin", token); err != nil {
+		t.Fatal(err)
+	}
+	var h http.Handler
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
+	defer ts.Close()
+	srv := hub.New(hub.Config{PublicURL: ts.URL, HeartbeatSec: 5}, st, log)
+	h = srv.Handler()
+	e := &env{t: t, url: ts.URL, root: root, log: log}
+
+	// --- organize + enroll
+	var grp proto.MachineGroup
+	e.do("POST", "/v1/api/machine-groups", proto.CreateMachineGroupRequest{Name: "lab"}, &grp)
+	var goal proto.GoalGroup
+	e.do("POST", "/v1/api/goal-groups", proto.CreateGoalGroupRequest{Name: "refactor", DefaultAutonomy: proto.AutonomyFullAuto}, &goal)
+	var tok proto.CreateEnrollTokenResponse
+	e.do("POST", "/v1/api/enroll-tokens", proto.CreateEnrollTokenRequest{MachineGroupIDs: []string{grp.ID}}, &tok)
+	if !strings.Contains(tok.InstallCommand["linux"], tok.Token) {
+		t.Fatalf("install command: %v", tok.InstallCommand)
+	}
+
+	np := daemon.Paths{Config: filepath.Join(root, "n1", "config"), State: filepath.Join(root, "n1", "state"), Data: filepath.Join(root, "n1", "data")}
+	cfg, err := daemon.Enroll(ctx, np, ts.URL, tok.Token, "e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := daemon.Enroll(ctx, daemon.Paths{Config: filepath.Join(root, "n2", "c"), State: filepath.Join(root, "n2", "s"),
+		Data: filepath.Join(root, "n2", "d")}, ts.URL, tok.Token, "e2e"); err == nil {
+		t.Fatal("enroll token must be single-use")
+	}
+
+	work := filepath.Join(root, "work")
+	os.MkdirAll(work, 0o755)
+	var proj proto.Project
+	e.do("POST", "/v1/api/projects", proto.CreateProjectRequest{Name: "demo",
+		Locations: []proto.ProjectLocation{{NodeID: cfg.NodeID, Path: work}}}, &proj)
+
+	dispatch := func(instr string, autonomy proto.Autonomy) proto.Session {
+		t.Helper()
+		var resp proto.CreateDispatchResponse
+		e.do("POST", "/v1/api/dispatches", proto.CreateDispatchRequest{Instruction: instr, Autonomy: autonomy,
+			GoalGroupID: goal.ID, Target: proto.TargetSelector{MachineGroupIDs: []string{grp.ID}, AgentKind: fake.Kind,
+				ProjectID: proj.ID}}, &resp)
+		if len(resp.Sessions) != 1 {
+			t.Fatalf("dispatch: %+v", resp)
+		}
+		return resp.Sessions[0]
+	}
+
+	// 1. Dispatch while the node is offline: the command waits in the queue.
+	s1 := dispatch("hello", "")
+	if s1.State != proto.SessionPending || s1.Autonomy != proto.AutonomyFullAuto {
+		t.Fatalf("new session: %+v", s1)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if e.session(s1.ID).State != proto.SessionPending {
+		t.Fatal("offline node must leave the session pending")
+	}
+
+	// 2. Node comes online, claims and runs it.
+	n := e.startDaemon(np)
+	got := e.waitState(s1.ID, proto.SessionIdle)
+	if got.Summary != "echo: hello" || got.NativeSessionID == "" || !got.Unread {
+		t.Fatalf("after first turn: %+v", got)
+	}
+	var nodeView proto.Node
+	e.do("GET", "/v1/api/nodes/"+cfg.NodeID, nil, &nodeView)
+	if nodeView.Presence != proto.PresenceOnline || len(nodeView.Agents) == 0 {
+		t.Fatalf("node view: %+v", nodeView)
+	}
+
+	// 3. Follow-up turn on the same native session.
+	var turn proto.Turn
+	e.do("POST", "/v1/api/sessions/"+s1.ID+"/messages", proto.SendMessageRequest{Text: "second"}, &turn)
+	e.waitTurn(s1.ID, turn.ID)
+	got = e.waitState(s1.ID, proto.SessionIdle)
+	if got.Summary != "echo: second" || got.NativeSessionID != e.session(s1.ID).NativeSessionID {
+		t.Fatalf("after follow-up: %+v", got)
+	}
+	var turns []proto.Turn
+	e.do("GET", "/v1/api/sessions/"+s1.ID+"/turns", nil, &turns)
+	if len(turns) != 2 || turns[1].Outcome != proto.OutcomeSuccess || turns[0].StartedAt == nil {
+		t.Fatalf("turns: %+v", turns)
+	}
+	var msgs []proto.EventPayload
+	e.do("GET", "/v1/api/sessions/"+s1.ID+"/messages", nil, &msgs)
+	if !hasMessage(msgs, "echo: second") {
+		t.Fatalf("messages missing assistant reply: %d events", len(msgs))
+	}
+
+	// 4. Gated session: approval round trip through the inbox.
+	s2 := dispatch("please approve the deploy", proto.AutonomyGated)
+	e.waitState(s2.ID, proto.SessionAwaitingApproval)
+	var inbox proto.InboxResponse
+	e.do("GET", "/v1/api/inbox", nil, &inbox)
+	if inbox.Counts[proto.AttentionWaiting] != 1 {
+		t.Fatalf("inbox counts: %+v", inbox.Counts)
+	}
+	var apvs []proto.Approval
+	e.do("GET", "/v1/api/approvals", nil, &apvs)
+	if len(apvs) != 1 || apvs[0].SessionID != s2.ID {
+		t.Fatalf("approvals: %+v", apvs)
+	}
+	var decided proto.Approval
+	e.do("POST", "/v1/api/approvals/"+apvs[0].ID+"/decision", proto.ApprovalDecisionRequest{Decision: proto.DecisionApprove}, &decided)
+	if code := e.do("POST", "/v1/api/approvals/"+apvs[0].ID+"/decision", proto.ApprovalDecisionRequest{Decision: proto.DecisionDeny}, nil); code != http.StatusConflict {
+		t.Fatalf("second decision: want 409, got %d", code)
+	}
+	e.waitState(s2.ID, proto.SessionIdle)
+
+	// 5. Interrupt a long turn.
+	e.do("POST", "/v1/api/sessions/"+s1.ID+"/messages", proto.SendMessageRequest{Text: "sleep please"}, &turn)
+	e.waitState(s1.ID, proto.SessionRunning)
+	e.do("POST", "/v1/api/sessions/"+s1.ID+"/interrupt", nil, &proto.Session{})
+	got = e.waitState(s1.ID, proto.SessionIdle)
+	if got.LastTurnOutcome != proto.OutcomeInterrupted {
+		t.Fatalf("interrupt outcome: %+v", got)
+	}
+
+	// 6. Invalid transition is a 409.
+	if code := e.do("POST", "/v1/api/sessions/"+s1.ID+"/resume", nil, nil); code != http.StatusConflict {
+		t.Fatalf("resume of idle session: want 409, got %d", code)
+	}
+
+	// 7. Failing turn -> failed -> retry succeeds.
+	e.do("POST", "/v1/api/sessions/"+s2.ID+"/messages", proto.SendMessageRequest{Text: "fail now"}, &turn)
+	e.waitState(s2.ID, proto.SessionFailed)
+	e.do("POST", "/v1/api/sessions/"+s2.ID+"/messages", proto.SendMessageRequest{Text: "retry"}, &turn)
+	e.waitState(s2.ID, proto.SessionIdle)
+
+	// 8. Stop.
+	e.do("POST", "/v1/api/sessions/"+s2.ID+"/stop", nil, &proto.Session{})
+	e.waitState(s2.ID, proto.SessionStopped)
+
+	// 9. Daemon restart: commands issued while it is down are delivered after.
+	n.stop(t)
+	e.waitPresence(cfg.NodeID, proto.PresenceOffline)
+	e.do("POST", "/v1/api/sessions/"+s1.ID+"/messages", proto.SendMessageRequest{Text: "after restart"}, &turn)
+	s3 := dispatch("queued while daemon down", "")
+	n = e.startDaemon(np)
+	e.waitTurn(s1.ID, turn.ID)
+	if got = e.waitState(s1.ID, proto.SessionIdle); got.Summary != "echo: after restart" {
+		t.Fatalf("after restart: %+v", got)
+	}
+	e.waitState(s3.ID, proto.SessionIdle)
+
+	// 10. Crash mid-turn: daemon and runner both die -> lost -> resume.
+	e.do("POST", "/v1/api/sessions/"+s3.ID+"/messages", proto.SendMessageRequest{Text: "sleep long"}, &turn)
+	e.waitState(s3.ID, proto.SessionRunning)
+	n.stop(t)
+	meta, err := runner.ReadMeta(np.Session(s3.ID))
+	if err != nil || meta.PID == 0 {
+		t.Fatalf("meta: %+v %v", meta, err)
+	}
+	if p, err := os.FindProcess(meta.PID); err == nil {
+		_ = p.Kill()
+	}
+	time.Sleep(500 * time.Millisecond)
+	n = e.startDaemon(np)
+	got = e.waitState(s3.ID, proto.SessionLost)
+	if !strings.Contains(got.Summary, "unexpectedly") {
+		t.Fatalf("lost summary: %q", got.Summary)
+	}
+	if code := e.do("POST", "/v1/api/sessions/"+s3.ID+"/messages", proto.SendMessageRequest{Text: "x"}, nil); code != http.StatusConflict {
+		t.Fatalf("follow-up on lost session: want 409, got %d", code)
+	}
+	e.do("POST", "/v1/api/sessions/"+s3.ID+"/resume", nil, &proto.Session{})
+	if got = e.waitState(s3.ID, proto.SessionIdle); !strings.Contains(got.Summary, "Continue the task") {
+		t.Fatalf("resumed: %+v", got)
+	}
+
+	// 11. Cancel before delivery: stop a pending session while the node is down.
+	n.stop(t)
+	e.waitPresence(cfg.NodeID, proto.PresenceOffline)
+	s4 := dispatch("never runs", "")
+	e.do("POST", "/v1/api/sessions/"+s4.ID+"/stop", nil, &proto.Session{})
+	e.waitState(s4.ID, proto.SessionStopped)
+	n = e.startDaemon(np)
+	e.waitPresence(cfg.NodeID, proto.PresenceOnline)
+	time.Sleep(time.Second)
+	if _, err := os.Stat(np.Session(s4.ID)); !os.IsNotExist(err) {
+		t.Fatal("canceled session must never reach the node")
+	}
+
+	// 12. Incremental sync replays to the same state the API reports.
+	state := map[string]proto.Session{}
+	var cursor uint64
+	for {
+		var page proto.SyncResponse
+		e.do("GET", fmt.Sprintf("/v1/api/sync?after=%d&limit=50", cursor), nil, &page)
+		for _, c := range page.Changes {
+			if c.HubSeq <= cursor {
+				t.Fatal("change feed must be strictly increasing")
+			}
+			cursor = c.HubSeq
+			if c.Entity == proto.EntitySession {
+				var s proto.Session
+				_ = json.Unmarshal(c.Data, &s)
+				state[s.ID] = s
+			}
+		}
+		if !page.HasMore {
+			break
+		}
+	}
+	for _, id := range []string{s1.ID, s2.ID, s3.ID, s4.ID} {
+		if api := e.session(id); state[id].State != api.State || state[id].StateVersion != api.StateVersion {
+			t.Fatalf("sync replay diverged for %s: %s/%d vs %s/%d", id, state[id].State, state[id].StateVersion, api.State, api.StateVersion)
+		}
+	}
+
+	// Clean shutdown: stop remaining sessions so runners exit.
+	for _, id := range []string{s1.ID, s3.ID} {
+		e.do("POST", "/v1/api/sessions/"+id+"/stop", nil, &proto.Session{})
+		e.waitState(id, proto.SessionStopped)
+	}
+	n.stop(t)
+}
+
+func (e *env) waitTurn(sessionID, turnID string) {
+	e.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		var turns []proto.Turn
+		e.do("GET", "/v1/api/sessions/"+sessionID+"/turns", nil, &turns)
+		for _, tr := range turns {
+			if tr.ID == turnID && tr.EndedAt != nil {
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	e.t.Fatalf("turn %s did not finish", turnID)
+}
+
+func (e *env) waitPresence(nodeID string, want proto.NodePresence) {
+	e.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		var n proto.Node
+		e.do("GET", "/v1/api/nodes/"+nodeID, nil, &n)
+		if n.Presence == want {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	e.t.Fatalf("node %s never became %s", nodeID, want)
+}
+
+func hasMessage(evs []proto.EventPayload, text string) bool {
+	for _, ev := range evs {
+		if ev.Kind != proto.EvtSessionMessage {
+			continue
+		}
+		var m proto.SessionMessageBody
+		if json.Unmarshal(ev.Body, &m) == nil && m.Text == text {
+			return true
+		}
+	}
+	return false
+}

@@ -2,106 +2,161 @@
 package hub
 
 import (
-	"encoding/json"
-	"errors"
+	"context"
+	"io/fs"
 	"log/slog"
 	"net/http"
+	"strings"
+	"sync"
+	"time"
 
 	"agentfleet/hub/store"
 	"agentfleet/proto"
 )
 
 type Config struct {
-	Listen    string // e.g. ":8443" (TLS terminated here or by a reverse proxy)
-	PublicURL string // e.g. "wss://hub.example.com" handed to enrolling nodes
-	DBPath    string
+	Listen       string // e.g. ":8080"
+	PublicURL    string // externally reachable base URL handed to enrolling nodes
+	DBPath       string
+	HeartbeatSec int
+	GUI          fs.FS // optional static console served at /
 }
 
 type Server struct {
 	cfg   Config
-	store store.Store
+	store *store.SQLite
 	log   *slog.Logger
 	mux   *http.ServeMux
+
+	mu       sync.Mutex
+	changeCh chan struct{}        // closed and replaced on every committed change
+	nodes    map[string]*nodeConn // live node connections
 }
 
-func New(cfg Config, st store.Store, log *slog.Logger) *Server {
-	s := &Server{cfg: cfg, store: st, log: log, mux: http.NewServeMux()}
+func New(cfg Config, st *store.SQLite, log *slog.Logger) *Server {
+	if cfg.HeartbeatSec <= 0 {
+		cfg.HeartbeatSec = proto.DefaultHeartbeatSec
+	}
+	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
+	s := &Server{cfg: cfg, store: st, log: log, mux: http.NewServeMux(),
+		changeCh: make(chan struct{}), nodes: map[string]*nodeConn{}}
+	st.SetNotifiers(s.notifyChange, s.wakeNode)
 	s.routes()
 	return s
 }
 
 func (s *Server) Handler() http.Handler { return s.mux }
 
+// Start runs background maintenance until ctx is done.
+func (s *Server) Start(ctx context.Context) {
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n, err := s.store.SweepExpired(ctx); err != nil {
+					s.log.Error("sweep expired", "err", err)
+				} else if n > 0 {
+					s.log.Info("expired queued commands", "count", n)
+				}
+			}
+		}
+	}()
+}
+
 // routes is the authoritative route table; it mirrors docs/protocol.md §5.1 and §7.
 func (s *Server) routes() {
 	// Node plane
-	s.mux.HandleFunc("POST /v1/enroll", s.todo("enroll"))
-	s.mux.HandleFunc("GET /v1/node/connect", s.todo("node gateway"))
+	s.mux.HandleFunc("POST /v1/enroll", s.handleEnroll)
+	s.mux.HandleFunc("GET /v1/node/connect", s.handleNodeConnect)
 
 	// GUI plane (operator bearer auth)
 	api := func(pattern string, h http.HandlerFunc) { s.mux.HandleFunc(pattern, s.auth(h)) }
-	api("GET /v1/api/snapshot", s.todo("snapshot"))
-	api("GET /v1/api/sync", s.todo("sync"))
-	api("GET /v1/api/stream", s.todo("stream"))
-	api("GET /v1/api/inbox", s.todo("inbox"))
-	api("GET /v1/api/nodes", s.todo("list nodes"))
-	api("PATCH /v1/api/nodes/{id}", s.todo("update node (cordon/revoke/labels)"))
-	api("GET /v1/api/nodes/{id}/rpc/{method}", s.todo("rpc proxy"))
-	api("GET /v1/api/machine-groups", s.todo("list machine groups"))
-	api("POST /v1/api/machine-groups", s.todo("create machine group"))
-	api("GET /v1/api/goal-groups", s.todo("list goal groups"))
-	api("POST /v1/api/goal-groups", s.todo("create goal group"))
-	api("GET /v1/api/projects", s.todo("list projects"))
-	api("POST /v1/api/projects", s.todo("create project"))
-	api("GET /v1/api/sessions", s.todo("list sessions"))
-	api("GET /v1/api/sessions/{id}", s.todo("get session"))
-	api("GET /v1/api/sessions/{id}/turns", s.todo("list turns"))
-	api("GET /v1/api/sessions/{id}/messages", s.todo("list messages"))
-	api("POST /v1/api/sessions/{id}/messages", s.todo("follow-up"))
-	api("POST /v1/api/sessions/{id}/{action}", s.todo("interrupt|stop|resume|adopt|read"))
-	api("POST /v1/api/dispatches", s.todo("dispatch"))
-	api("POST /v1/api/approvals/{id}/decision", s.todo("approval decision"))
-	api("POST /v1/api/enroll-tokens", s.todo("create enroll token"))
+	api("GET /v1/api/snapshot", s.handleSnapshot)
+	api("GET /v1/api/sync", s.handleSync)
+	api("GET /v1/api/stream", s.handleStream)
+	api("GET /v1/api/inbox", s.handleInbox)
+	api("GET /v1/api/nodes", s.handleListNodes)
+	api("GET /v1/api/nodes/{id}", s.handleGetNode)
+	api("PATCH /v1/api/nodes/{id}", s.handleUpdateNode)
+	api("GET /v1/api/nodes/{id}/rpc/{method}", s.handleRPC)
+	api("GET /v1/api/machine-groups", s.handleListMachineGroups)
+	api("POST /v1/api/machine-groups", s.idempotent(s.handleCreateMachineGroup))
+	api("PUT /v1/api/machine-groups/{id}/members", s.handleSetMembers)
+	api("GET /v1/api/goal-groups", s.handleListGoalGroups)
+	api("POST /v1/api/goal-groups", s.idempotent(s.handleCreateGoalGroup))
+	api("GET /v1/api/projects", s.handleListProjects)
+	api("POST /v1/api/projects", s.idempotent(s.handleCreateProject))
+	api("POST /v1/api/projects/{id}/locations", s.handleAddLocation)
+	api("GET /v1/api/sessions", s.handleListSessions)
+	api("GET /v1/api/sessions/{id}", s.handleGetSession)
+	api("GET /v1/api/sessions/{id}/turns", s.handleListTurns)
+	api("GET /v1/api/sessions/{id}/messages", s.handleListMessages)
+	api("POST /v1/api/sessions/{id}/messages", s.idempotent(s.handleFollowUp))
+	api("POST /v1/api/sessions/{id}/{action}", s.handleSessionAction)
+	api("POST /v1/api/dispatches", s.idempotent(s.handleDispatch))
+	api("GET /v1/api/approvals", s.handleListApprovals)
+	api("POST /v1/api/approvals/{id}/decision", s.handleDecision)
+	api("POST /v1/api/enroll-tokens", s.handleCreateEnrollToken)
 
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proto": proto.ProtocolVersion})
 	})
-}
-
-// auth enforces operator bearer tokens. TODO(M1): verify against api_tokens.
-func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") == "" {
-			writeError(w, &proto.APIError{Code: proto.ErrUnauthorized, Message: "missing bearer token"})
-			return
-		}
-		next(w, r)
+	if s.cfg.GUI != nil {
+		s.mux.Handle("GET /", http.FileServerFS(s.cfg.GUI))
 	}
 }
 
-func (s *Server) todo(name string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, &proto.APIError{Code: proto.ErrUnsupported, Message: name + ": not implemented yet (M1)"})
+// ---------------------------------------------------------------------------
+// notification fan-out
+
+func (s *Server) notifyChange() {
+	s.mu.Lock()
+	close(s.changeCh)
+	s.changeCh = make(chan struct{})
+	s.mu.Unlock()
+}
+
+func (s *Server) changeSignal() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changeCh
+}
+
+func (s *Server) wakeNode(id string) {
+	s.mu.Lock()
+	nc := s.nodes[id]
+	s.mu.Unlock()
+	if nc != nil {
+		nc.wake()
 	}
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+// register installs nc as the live connection and returns the one it replaced.
+func (s *Server) register(nc *nodeConn) *nodeConn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.nodes[nc.nodeID]
+	s.nodes[nc.nodeID] = nc
+	return old
 }
 
-// writeError renders the standard error envelope; FSM violations map to 409.
-func writeError(w http.ResponseWriter, err error) {
-	var ae *proto.APIError
-	var te *proto.TransitionError
-	switch {
-	case errors.As(err, &ae):
-	case errors.As(err, &te):
-		ae = &proto.APIError{Code: proto.ErrInvalidTransition, Message: te.Error(),
-			Details: map[string]any{"machine": te.Machine, "from": te.From, "to": te.To}}
-	default:
-		ae = &proto.APIError{Code: proto.ErrInternal, Message: err.Error()}
+// unregister removes nc if it is still current; reports whether it was.
+func (s *Server) unregister(nc *nodeConn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nodes[nc.nodeID] == nc {
+		delete(s.nodes, nc.nodeID)
+		return true
 	}
-	writeJSON(w, ae.Code.HTTPStatus(), proto.ErrorResponse{Error: *ae})
+	return false
+}
+
+func (s *Server) liveNode(id string) *nodeConn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nodes[id]
 }
