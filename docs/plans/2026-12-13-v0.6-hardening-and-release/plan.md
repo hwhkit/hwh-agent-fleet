@@ -2,13 +2,13 @@
 title: V0.6 加固与发布：冗余清理、网络与资源整改、SCRAM 登录、Makefile 与 GitHub Release
 category: plan
 date: 2026-12-13
-status: active
+status: done
 milestone: V0.6
 ---
 
 # V0.6 加固与发布
 
-> **状态：开发中**（工作分支 `chore/v0.6-cleanup-release`，基于 `v0.5.0`）。按三轮迭代推进，外加一项安全整改。
+> **状态：已完成，已发版 `v0.6.0`**（工作分支 `chore/v0.6-cleanup-release` → `feat/v0.6-console-redesign`，基于 `v0.5.0`）。按三轮迭代推进，外加安全整改与控制台重做。
 
 ## 第一轮：冗余清理
 
@@ -72,5 +72,5 @@ V0.5 的登录请求体是 `{username, password}`，虽然走 HTTPS，但密码�
 
 - [x] `gofmt -l .`、`go vet ./...`、`go test ./...` 全绿（含新增 SCRAM、迁移、在线状态重置、分批清理、对话分页测试与 e2e 登录重放场景）
 - [x] 浏览器实测：错误密码被拒，正确密码登录成功，登录请求体不含密码
-- [ ] 推送分支后 CI 通过；打 `v0.6.0-dev` Tag 验证 Release 自动发布
-- [ ] 参考机器上的 Hub 升级到 V0.6，原账号密码可直接登录
+- [x] 推送分支后 CI 通过（Linux + Windows 测试、`make dist` 打包）；打 `v0.6.0` Tag 由 Actions 自动发布 Release
+- [x] 参考机器上的 Hub 升级到 V0.6，原账号密码可直接登录（V0.5 哈希自动转换）

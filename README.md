@@ -106,6 +106,6 @@ go run ./cmd/fleet-daemon doctor # 查看本机路径与探测到的 Agent
 | v0.3.0 | 异构与可观测：Codex 适配器、被动观测本机 Claude 会话、回合后 Git 摘要 |
 | v0.4.0 | 离线审批与部署：两段式审批（超时挂起、批准后自动续跑）、`fleet-daemon install`、Hub 部署模板、带版本号的交叉编译 |
 | v0.5.0 | 开箱交付：控制台账号密码登录、Hub 内置 HTTPS（可自签）、观测会话同步完整对话内容、Windows Hub 一键安装 |
-| v0.6.0（进行中） | 加固与发布：SCRAM-SHA-256 登录（密码不出浏览器）、网络与资源问题全面整改、Makefile、GitHub Release 自动发布与一行安装 |
+| v0.6.0 | 加固与发布：SCRAM-SHA-256 登录（密码不出浏览器）、网络与资源问题全面整改、Makefile、GitHub Release 自动发布与一行安装；控制台三栏重做（本地缓存、按机器切换、Codex 式对话、快速新建任务） |
 
 后续（V0.7+）：终端接管、Worktree 并行、灰度自更新、Tauri 桌面端。

@@ -2,7 +2,7 @@
 
 版本按 `vX.Y.0-dev` → `vX.Y.0-test` → `vX.Y.0` 三段发版，规则见 [docs/README.md §二](docs/README.md)。
 
-## v0.6.0 — 加固与发布（开发中）
+## v0.6.0 — 加固、控制台重做与自动发布
 
 ### 安全
 - **登录改为 SCRAM-SHA-256**（RFC 5802 / 7677）：密码在浏览器内经 PBKDF2-HMAC-SHA256（600,000 次）算成一次性证明，不再随请求发送；Hub 只保存 `StoredKey` / `ServerKey`；质询单次有效、60 秒过期，抓包重放无效；浏览器校验 Hub 回传的签名后才接受令牌。新接口 `POST /v1/api/login/challenge`，`POST /v1/api/login` 改收证明；**V0.5 的明文 `{username, password}` 形式已移除**。V0.5 保存的密码哈希在 Hub 启动时自动转换，原密码继续可用。非 HTTPS（且非本机）访问时登录页给出明确提示。
