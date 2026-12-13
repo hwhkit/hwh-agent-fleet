@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"agentfleet/daemon/runner"
 	"agentfleet/proto"
 )
 
@@ -30,6 +31,7 @@ type Policy struct {
 	AllowTerminal       bool                                  `json:"allow_terminal"`
 	MaxConcurrent       int                                   `json:"max_concurrent_sessions"` // 0 = unlimited
 	AgentOptions        map[proto.AgentKind]map[string]string `json:"agent_options,omitempty"` // e.g. claude_code.full_auto_mode
+	ExtraPaths          []string                              `json:"extra_paths,omitempty"`   // prepended to PATH; ~ and $VARS expand
 }
 
 // PathAllowed reports whether dir is under one of the allowed roots.
@@ -67,13 +69,41 @@ func loadJSON(path string, v any) error {
 	return json.Unmarshal(b, v)
 }
 
-// writeFileAtomic writes via temp file + rename so readers never see partial data.
+// writeFileAtomic writes via temp file + fsync + rename so readers never see
+// partial data, even across a power loss.
 func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, mode); err != nil {
-		return err
+	return runner.WriteFileAtomic(path, b, mode)
+}
+
+// ApplyExtraPaths prepends policy.extra_paths to PATH. Daemons started by
+// systemd / launchd / Task Scheduler do not get the login shell's PATH, so
+// agent CLIs installed under ~/.local/bin, nvm, Homebrew etc. would be
+// invisible (review U-13). Runners inherit the result.
+func (p Policy) ApplyExtraPaths() {
+	if len(p.ExtraPaths) == 0 {
+		return
 	}
-	return os.Rename(tmp, path)
+	cur := filepath.SplitList(os.Getenv("PATH"))
+	seen := map[string]bool{}
+	for _, d := range cur {
+		seen[d] = true
+	}
+	var add []string
+	for _, d := range p.ExtraPaths {
+		d = os.ExpandEnv(d)
+		if strings.HasPrefix(d, "~") {
+			if home, err := os.UserHomeDir(); err == nil {
+				d = filepath.Join(home, d[1:])
+			}
+		}
+		if d != "" && !seen[d] {
+			seen[d] = true
+			add = append(add, d)
+		}
+	}
+	if len(add) > 0 {
+		_ = os.Setenv("PATH", strings.Join(append(add, cur...), string(os.PathListSeparator)))
+	}
 }
 
 func LoadConfig(p Paths) (Config, error) {

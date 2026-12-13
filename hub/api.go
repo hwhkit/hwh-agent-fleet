@@ -27,20 +27,35 @@ func actor(r *http.Request) string {
 	return "unknown"
 }
 
-// auth enforces operator bearer tokens. Browsers cannot set headers on a
-// WebSocket, so ?token= is accepted as well.
+// auth enforces operator bearer tokens. Tokens are only ever accepted in the
+// Authorization header, never in the URL (review U-03).
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if tok == "" {
-			tok = r.URL.Query().Get("token")
-		}
 		name, ok := s.store.CheckAPIToken(r.Context(), tok)
 		if tok == "" || !ok {
 			writeError(w, &proto.APIError{Code: proto.ErrUnauthorized, Message: "invalid or missing bearer token"})
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), actorKey, "operator:"+name)))
+	}
+}
+
+// streamAuth accepts either a bearer header (non-browser clients) or a
+// single-use ?ticket= from POST /v1/api/ws-ticket (browsers cannot set
+// headers on a WebSocket).
+func (s *Server) streamAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if t := r.URL.Query().Get("ticket"); t != "" {
+			a, ok := s.tickets.redeem(t)
+			if !ok {
+				writeError(w, &proto.APIError{Code: proto.ErrUnauthorized, Message: "invalid or expired ws ticket"})
+				return
+			}
+			next(w, r.WithContext(context.WithValue(r.Context(), actorKey, a)))
+			return
+		}
+		s.auth(next)(w, r)
 	}
 }
 
@@ -190,7 +205,9 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 // handleStream pushes the change feed over a WebSocket: first catch-up from
 // ?after=, then live. Each frame is a proto.SyncResponse.
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: []string{"*"}})
+	// Default options: a browser Origin must match the Host (CSWSH guard);
+	// clients that send no Origin header are allowed.
+	ws, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}

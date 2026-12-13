@@ -31,6 +31,8 @@ type Server struct {
 	mu       sync.Mutex
 	changeCh chan struct{}        // closed and replaced on every committed change
 	nodes    map[string]*nodeConn // live node connections
+
+	tickets tickets
 }
 
 func New(cfg Config, st *store.SQLite, log *slog.Logger) *Server {
@@ -77,12 +79,13 @@ func (s *Server) routes() {
 	api := func(pattern string, h http.HandlerFunc) { s.mux.HandleFunc(pattern, s.auth(h)) }
 	api("GET /v1/api/snapshot", s.handleSnapshot)
 	api("GET /v1/api/sync", s.handleSync)
-	api("GET /v1/api/stream", s.handleStream)
+	s.mux.HandleFunc("GET /v1/api/stream", s.streamAuth(s.handleStream))
+	api("POST /v1/api/ws-ticket", s.handleWSTicket)
 	api("GET /v1/api/inbox", s.handleInbox)
 	api("GET /v1/api/nodes", s.handleListNodes)
 	api("GET /v1/api/nodes/{id}", s.handleGetNode)
 	api("PATCH /v1/api/nodes/{id}", s.handleUpdateNode)
-	api("GET /v1/api/nodes/{id}/rpc/{method}", s.handleRPC)
+	api("POST /v1/api/nodes/{id}/rpc/{method}", s.handleRPC)
 	api("GET /v1/api/machine-groups", s.handleListMachineGroups)
 	api("POST /v1/api/machine-groups", s.idempotent(s.handleCreateMachineGroup))
 	api("PUT /v1/api/machine-groups/{id}/members", s.handleSetMembers)

@@ -92,19 +92,23 @@ function applyChanges(resp) {
   if (touchedSelected) refreshDrawerSoon();
 }
 
-function connectStream() {
-  if (S.ws) S.ws.close();
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/v1/api/stream?after=${S.cursor}&token=${encodeURIComponent(S.token)}`);
-  S.ws = ws;
-  ws.onopen = () => { S.wsRetry = 0; setConn("live"); };
-  ws.onmessage = (ev) => applyChanges(JSON.parse(ev.data));
-  ws.onclose = () => {
-    if (S.ws !== ws) return;
+// The long-lived token never goes into a URL: we trade it for a single-use
+// ticket first (POST /v1/api/ws-ticket, protocol.md §5.3).
+async function connectStream() {
+  if (S.ws) { const old = S.ws; S.ws = null; old.close(); }
+  const retry = () => {
     setConn("down");
     const delay = Math.min(30000, 1000 * 2 ** S.wsRetry++);
     setTimeout(connectStream, delay);
   };
+  let ticket;
+  try { ticket = (await api("POST", "/v1/api/ws-ticket")).ticket; } catch { return retry(); }
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/v1/api/stream?after=${S.cursor}&ticket=${encodeURIComponent(ticket)}`);
+  S.ws = ws;
+  ws.onopen = () => { S.wsRetry = 0; setConn("live"); };
+  ws.onmessage = (ev) => applyChanges(JSON.parse(ev.data));
+  ws.onclose = () => { if (S.ws === ws) retry(); };
 }
 
 function setConn(state) {

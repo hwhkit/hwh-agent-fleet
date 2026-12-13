@@ -52,6 +52,7 @@ type ControlRequest struct {
 	Text       string         `json:"text,omitempty"`
 	ApprovalID string         `json:"approval_id,omitempty"`
 	Decision   proto.Decision `json:"decision,omitempty"`
+	Note       string         `json:"note,omitempty"` // operator note forwarded with an approval decision
 }
 
 type ControlResponse struct {
@@ -104,6 +105,9 @@ func ReconcileOnDaemonStart(m Meta, alive bool) (report proto.SessionState, reat
 	if alive {
 		return m.State, true
 	}
+	if m.State == proto.SessionStopping {
+		return proto.SessionStopped, false // the runner died after being asked to stop (review U-05)
+	}
 	if m.TurnInFlight != "" || m.State == proto.SessionStarting || m.State == proto.SessionRunning ||
 		m.State == proto.SessionAwaitingApproval || m.State == proto.SessionAwaitingInput {
 		return proto.SessionLost, false
@@ -129,21 +133,52 @@ func ReadJSON(path string, v any) error {
 	return err
 }
 
-// WriteJSONAtomic writes via temp file + rename.
+// WriteJSONAtomic writes via temp file + fsync + rename.
 func WriteJSONAtomic(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
+	return WriteFileAtomic(path, b, 0o600)
+}
+
+// WriteFileAtomic makes the new content durable before it becomes visible:
+// a power loss leaves either the old or the new file, never a torn one
+// (review U-14). The rename is retried because Windows briefly denies it
+// while another process has the target open.
+func WriteFileAtomic(path string, b []byte, mode os.FileMode) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(tmp)
 		return err
 	}
 	for i := 0; ; i++ {
 		if err = os.Rename(tmp, path); err == nil || i == 5 {
-			return err
+			break
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if err == nil {
+		syncDir(filepath.Dir(path))
+	}
+	return err
+}
+
+// syncDir persists a rename on Unix; directories cannot be fsynced on Windows.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		d.Close()
 	}
 }
 

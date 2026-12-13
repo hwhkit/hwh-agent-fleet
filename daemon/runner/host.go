@@ -321,7 +321,7 @@ func (h *host) handle(req ControlRequest) ControlResponse {
 		if !h.inFlight || h.meta.State != proto.SessionAwaitingApproval {
 			return fail("no approval is pending")
 		}
-		h.sendCtl(adapters.Control{ApprovalID: req.ApprovalID, Decision: req.Decision})
+		h.sendCtl(adapters.Control{ApprovalID: req.ApprovalID, Decision: req.Decision, Note: req.Note})
 		_ = h.setStateLocked(proto.SessionRunning, "", "")
 	case OpStop:
 		h.stopReq = true

@@ -146,6 +146,16 @@ type ApprovalDecisionRequest struct {
 	Note     string   `json:"note,omitempty"`
 }
 
+// WSTicketResponse is POST /v1/api/ws-ticket: a single-use credential for
+// WSS /v1/api/stream?ticket=, so long-lived tokens never appear in URLs.
+type WSTicketResponse struct {
+	Ticket    string    `json:"ticket"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// WSTicketTTL bounds how long a ws ticket may sit unused.
+const WSTicketTTL = 60 * time.Second
+
 type CreateEnrollTokenRequest struct {
 	MachineGroupIDs []string          `json:"machine_group_ids,omitempty"`
 	Labels          map[string]string `json:"labels,omitempty"`

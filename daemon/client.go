@@ -44,12 +44,12 @@ func (d *Daemon) connLoop(ctx context.Context) error {
 			_ = d.conn.To(proto.ConnRevoked)
 			return err
 		}
-		if d.conn.State() != proto.ConnBackoff {
-			_ = d.conn.To(proto.ConnBackoff)
-		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil { // shutdown goes straight to disconnected from any state
 			_ = d.conn.To(proto.ConnDisconnected)
 			return nil
+		}
+		if d.conn.State() != proto.ConnBackoff {
+			_ = d.conn.To(proto.ConnBackoff)
 		}
 		delay := d.conn.BackoffDelay(retryAfter)
 		d.log.Warn("hub link down", "err", err, "retry_in", delay.Round(time.Millisecond))

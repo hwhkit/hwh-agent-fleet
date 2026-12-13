@@ -8,11 +8,13 @@
 //
 // Autonomy mapping (overridable per node in policy.json agent_options):
 //
-//	full_auto -> --permission-mode auto     (option "full_auto_mode")
-//	gated     -> --permission-mode manual --permission-prompts none
-//	             (option "gated_mode"); denied tool calls are reported in the
-//	             turn summary. Round-trip approvals via the host permission
-//	             protocol arrive in M2.
+//	full_auto -> --permission-mode auto     (option "full_auto_mode"; Claude's
+//	             classifier still blocks clearly dangerous actions. Set it to
+//	             "bypassPermissions" on sandboxed nodes for zero friction.)
+//	gated     -> --permission-mode manual   (option "gated_mode")
+//
+// Both add --permission-prompts none: denied tool calls are reported in the
+// turn summary instead of hanging the turn.
 package claude
 
 import (
@@ -28,6 +30,7 @@ import (
 	"github.com/google/uuid"
 
 	"agentfleet/adapters"
+	"agentfleet/adapters/proc"
 	"agentfleet/proto"
 )
 
@@ -70,12 +73,15 @@ func TurnArgs(spec adapters.TurnSpec, nativeID string, firstTurn bool) []string 
 	} else {
 		args = append(args, "--resume", nativeID)
 	}
+	// Headless turns must never block on a prompt nobody will answer, so
+	// both modes pass --permission-prompts none (review U-13).
 	switch spec.Autonomy {
 	case proto.AutonomyFullAuto:
 		args = append(args, "--permission-mode", opt(spec, "full_auto_mode", "auto"))
 	default:
-		args = append(args, "--permission-mode", opt(spec, "gated_mode", "manual"), "--permission-prompts", "none")
+		args = append(args, "--permission-mode", opt(spec, "gated_mode", "manual"))
 	}
+	args = append(args, "--permission-prompts", "none")
 	if tools := opt(spec, "allowed_tools", ""); tools != "" {
 		args = append(args, "--allowedTools", tools)
 	}
@@ -105,6 +111,7 @@ func (*Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapte
 	cmd.Dir = spec.Workdir
 	cmd.Env = append(os.Environ(), spec.Env...)
 	cmd.Stdin = strings.NewReader(spec.Prompt)
+	proc.Prepare(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return adapters.TurnResult{}, err
@@ -125,7 +132,7 @@ func (*Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapte
 				}
 				if c.Interrupt {
 					close(interrupted)
-					_ = cmd.Process.Kill()
+					_ = proc.KillTree(cmd)
 					return
 				}
 			case <-ctx.Done():

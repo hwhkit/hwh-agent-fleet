@@ -218,6 +218,9 @@ stateDiagram-v2
   syncing --> backoff : connection lost
   ready --> backoff : connection lost / heartbeat miss
   ready --> disconnected : shutdown
+  dialing --> disconnected : shutdown
+  handshaking --> disconnected : shutdown
+  syncing --> disconnected : shutdown
   backoff --> dialing : timer fired
   backoff --> disconnected : shutdown
   revoked --> [*]
@@ -235,6 +238,9 @@ stateDiagram-v2
 | `syncing` | `backoff` | connection lost |
 | `ready` | `backoff` | connection lost / heartbeat miss |
 | `ready` | `disconnected` | shutdown |
+| `dialing` | `disconnected` | shutdown |
+| `handshaking` | `disconnected` | shutdown |
+| `syncing` | `disconnected` | shutdown |
 | `backoff` | `dialing` | timer fired |
 | `backoff` | `disconnected` | shutdown |
 

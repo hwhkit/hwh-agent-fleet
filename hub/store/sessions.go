@@ -420,6 +420,20 @@ func (s *SQLite) FollowUp(ctx context.Context, sessionID, text, actor string) (p
 		if !proto.AcceptsFollowUp(sess.State) {
 			return &proto.TransitionError{Machine: "Session", From: string(sess.State), To: string(proto.SessionRunning)}
 		}
+		// One turn at a time (review U-12): the node would reject a second
+		// session.send, leaving that turn stuck in "waiting for node" forever.
+		var inflight string
+		// A turn counts while the node has not finished applying its command;
+		// a running turn is already excluded by AcceptsFollowUp above.
+		err = t.row(`SELECT t.id FROM turns t JOIN commands c ON c.id = t.command_id
+			WHERE t.session_id = ? AND t.ended_at IS NULL AND c.state IN (?,?,?) LIMIT 1`, sessionID,
+			proto.CommandQueued, proto.CommandDelivered, proto.CommandAccepted).Scan(&inflight)
+		if err == nil {
+			return &proto.APIError{Code: proto.ErrConflict, Message: "a turn is already queued or running for this session",
+				Details: map[string]any{"reason": "turn_in_flight", "turn_id": inflight}}
+		} else if !isNoRows(err) {
+			return err
+		}
 		idx, err := t.nextTurnIndex(sessionID)
 		if err != nil {
 			return err

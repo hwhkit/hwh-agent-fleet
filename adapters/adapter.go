@@ -63,6 +63,7 @@ type Control struct {
 	Interrupt  bool
 	ApprovalID string
 	Decision   proto.Decision
+	Note       string // operator note; adapters may relay it to the agent (e.g. as a deny reason)
 }
 
 type Adapter interface {

@@ -67,6 +67,7 @@ func New(opts Options) (*Daemon, error) {
 	if d.policy, err = LoadPolicy(p); err != nil {
 		return nil, fmt.Errorf("policy.json: %w", err)
 	}
+	d.policy.ApplyExtraPaths()
 	if d.id, err = LoadOrCreateIdentity(p); err != nil {
 		return nil, err
 	}

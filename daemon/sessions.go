@@ -84,7 +84,7 @@ func (m *SessionManager) handle(cmd proto.CommandPayload) {
 			reject(proto.ErrConflict, "session runner is not running")
 			return
 		}
-		if r, err := m.ctl(cmd.SessionID, runner.ControlRequest{Op: runner.OpApprove, ApprovalID: b.ApprovalID, Decision: b.Decision}); err != nil || !r.OK {
+		if r, err := m.ctl(cmd.SessionID, runner.ControlRequest{Op: runner.OpApprove, ApprovalID: b.ApprovalID, Decision: b.Decision, Note: b.Note}); err != nil || !r.OK {
 			reject(proto.ErrInvalidTransition, "%s", errText(r, err))
 			return
 		}
@@ -388,10 +388,17 @@ func (m *SessionManager) reconcile() error {
 		}
 		alive := m.alive(id)
 		st, _ := runner.ReconcileOnDaemonStart(meta, alive)
-		if !alive && st == proto.SessionLost && meta.State != proto.SessionLost {
+		switch {
+		case alive || st == meta.State:
+		case st == proto.SessionLost:
 			m.d.log.Warn("runner vanished; marking session lost", "session", id, "was", meta.State)
 			if err := m.writeState(&meta, proto.SessionLost, "", "runner exited unexpectedly (machine restart or crash)"); err != nil {
 				m.d.log.Error("mark lost", "session", id, "err", err)
+			}
+		case st == proto.SessionStopped:
+			m.d.log.Info("runner gone while stopping; marking session stopped", "session", id)
+			if err := m.writeState(&meta, proto.SessionStopped, "", ""); err != nil {
+				m.d.log.Error("mark stopped", "session", id, "err", err)
 			}
 		}
 		m.startTailer(id)
