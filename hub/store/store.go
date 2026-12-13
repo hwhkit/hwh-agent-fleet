@@ -76,7 +76,8 @@ func (s *SQLite) Close() error { return s.db.Close() }
 // missing tables, so existing databases get them via ALTER TABLE here.
 // Additive and idempotent: safe on every start.
 var addedColumns = []struct{ table, column, ddl string }{
-	{"sessions", "git_summary", "TEXT"}, // V0.3
+	{"sessions", "git_summary", "TEXT"},  // V0.3
+	{"api_tokens", "expires_at", "TEXT"}, // V0.5
 }
 
 func migrate(ctx context.Context, db *sql.DB) error {
@@ -284,7 +285,7 @@ func (s *SQLite) HasAPITokens(ctx context.Context) (bool, error) {
 // CheckAPIToken returns the token name if valid.
 func (s *SQLite) CheckAPIToken(ctx context.Context, plain string) (string, bool) {
 	var name string
-	err := s.db.QueryRowContext(ctx, `SELECT name FROM api_tokens WHERE token_sha256 = ? AND revoked = 0`,
-		HashToken(plain)).Scan(&name)
+	err := s.db.QueryRowContext(ctx, `SELECT name FROM api_tokens WHERE token_sha256 = ? AND revoked = 0
+		AND (expires_at IS NULL OR expires_at > ?)`, HashToken(plain), now()).Scan(&name)
 	return name, err == nil
 }

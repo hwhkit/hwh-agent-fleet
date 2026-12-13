@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"unicode/utf16"
 )
 
 // Install writes the service definition and starts the service.
@@ -37,7 +38,21 @@ func Install(s Spec) (string, error) {
 		}
 		return path, nil
 	case "windows":
-		return "Task Scheduler: " + TaskName, run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", content)
+		f, err := os.CreateTemp("", "fleet-task-*.xml")
+		if err != nil {
+			return "", err
+		}
+		defer os.Remove(f.Name())
+		_, err = f.Write(utf16LE(content))
+		f.Close()
+		if err != nil {
+			return "", err
+		}
+		where := "Task Scheduler: " + TaskName
+		if err := run("schtasks.exe", "/Create", "/TN", TaskName, "/XML", f.Name(), "/F"); err != nil {
+			return where, err
+		}
+		return where, run("schtasks.exe", "/Run", "/TN", TaskName)
 	}
 	return "", fmt.Errorf("unsupported OS %s", CurrentOS)
 }
@@ -63,10 +78,8 @@ func Uninstall() error {
 		}
 		return nil
 	case "windows":
-		_ = run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-			"Stop-ScheduledTask -TaskName "+psQuote(TaskName)+" -ErrorAction SilentlyContinue")
-		return run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-			"Unregister-ScheduledTask -TaskName "+psQuote(TaskName)+" -Confirm:$false")
+		_ = run("schtasks.exe", "/End", "/TN", TaskName)
+		return run("schtasks.exe", "/Delete", "/TN", TaskName, "/F")
 	}
 	return fmt.Errorf("unsupported OS %s", CurrentOS)
 }
@@ -84,4 +97,15 @@ func run(name string, args ...string) error {
 		return fmt.Errorf("%s %v: %v: %s", name, args, err, out)
 	}
 	return nil
+}
+
+// utf16LE encodes s with a byte-order mark, the encoding schtasks /XML expects.
+func utf16LE(s string) []byte {
+	u := utf16.Encode([]rune(s))
+	b := make([]byte, 2, 2+2*len(u))
+	b[0], b[1] = 0xFF, 0xFE
+	for _, c := range u {
+		b = append(b, byte(c), byte(c>>8))
+	}
+	return b
 }

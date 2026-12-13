@@ -153,7 +153,26 @@ CREATE TABLE IF NOT EXISTS enroll_tokens (
 
 CREATE TABLE IF NOT EXISTS api_tokens (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, token_sha256 TEXT NOT NULL UNIQUE,
-  created_at TEXT NOT NULL, last_used_at TEXT, revoked INTEGER NOT NULL DEFAULT 0
+  created_at TEXT NOT NULL, last_used_at TEXT, revoked INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT                                     -- V0.5: login tokens expire; admin tokens do not
+);
+
+-- Operator accounts for the web console (V0.5). password_hash is PBKDF2-SHA256.
+CREATE TABLE IF NOT EXISTS operators (
+  username TEXT PRIMARY KEY, password_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+
+-- Conversation content of observed sessions (V0.5), keyed by the line's byte
+-- offset in the native transcript so re-sent lines are ignored.
+CREATE TABLE IF NOT EXISTS observed_messages (
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  pos        INTEGER NOT NULL,                       -- byte offset of the line
+  role       TEXT NOT NULL,
+  tool       TEXT NOT NULL DEFAULT '',
+  text       TEXT NOT NULL,
+  at         TEXT,
+  PRIMARY KEY (session_id, pos)
 );
 
 CREATE TABLE IF NOT EXISTS idempotency_keys (

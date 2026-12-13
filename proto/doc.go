@@ -31,6 +31,8 @@ const (
 	CapSelfUpgrade     Capability = "cmd.node_upgrade"
 	CapObserveSessions Capability = "evt.session_discovered"
 	CapGitSummary      Capability = "evt.git_summary"
+	// CapObserveTranscript: session.discovered may carry messages (V0.5).
+	CapObserveTranscript Capability = "evt.session_transcript"
 )
 
 // Defaults shared by hub and daemon.

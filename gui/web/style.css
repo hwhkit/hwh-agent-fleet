@@ -35,6 +35,9 @@ label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px
 .login { position: fixed; inset: 0; display: grid; place-items: center; }
 .login-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 28px; width: 360px; display: grid; gap: 10px; }
 .login-card h1 { margin: 0; font-size: 20px; }
+.login-card details summary { cursor: pointer; font-size: 12px; }
+.login-card details input { margin-top: 8px; width: 100%; box-sizing: border-box; }
+.msg .when { font-size: 11px; margin-left: 6px; }
 
 /* layout */
 .app { display: grid; grid-template-columns: 240px 1fr; grid-template-rows: 52px 1fr; height: 100vh; }

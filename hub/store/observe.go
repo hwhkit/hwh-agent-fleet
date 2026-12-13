@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"path"
 	"strings"
 	"time"
@@ -87,10 +88,21 @@ func (t *txn) observeSession(nodeID string, o *proto.ObservedSession) error {
 			return nil // a managed session's own transcript: nothing to learn
 		}
 		if o.Title != "" {
-			sess.Title = o.Title
+			sess.Title = titleOf(o.Title)
+		} else if sess.Title == untitledObserved {
+			if p := firstPrompt(o.Messages); p != "" {
+				sess.Title = titleOf(p)
+			}
 		}
 		sess.Summary = observedSummary(o)
-		return t.saveSession(&sess)
+		at := o.UpdatedAt
+		if at.IsZero() {
+			at = time.Now()
+		}
+		if err := t.saveSessionAt(&sess, at); err != nil {
+			return err
+		}
+		return t.observedMessages(id, o.Messages)
 	case !isNoRows(err):
 		return err
 	}
@@ -104,12 +116,82 @@ func (t *txn) observeSession(nodeID string, o *proto.ObservedSession) error {
 	}
 	title := o.Title
 	if title == "" {
-		title = "（本机会话）"
+		title = firstPrompt(o.Messages)
 	}
-	return t.insertSession(proto.Session{ID: proto.NewID(proto.PrefixSession), NodeID: nodeID, ProjectID: pid,
+	if title == "" {
+		title = untitledObserved
+	}
+	id = proto.NewID(proto.PrefixSession)
+	if err := t.insertSession(proto.Session{ID: id, NodeID: nodeID, ProjectID: pid,
 		AgentKind: o.AgentKind, Origin: proto.OriginObserved, Title: titleOf(title), State: proto.SessionIdle,
 		Autonomy: proto.AutonomyGated, NativeSessionID: o.NativeSessionID, Workdir: o.Workdir,
-		Summary: observedSummary(o), CreatedAt: at, UpdatedAt: at})
+		Summary: observedSummary(o), CreatedAt: at, UpdatedAt: at}); err != nil {
+		return err
+	}
+	return t.observedMessages(id, o.Messages)
+}
+
+// maxObservedText bounds one stored line; nodes already truncate.
+const maxObservedText = 16 << 10
+
+// observedMessages stores conversation lines; re-sent offsets are ignored.
+// The session row was just saved, so the GUI's change feed already moved.
+func (t *txn) observedMessages(sessionID string, msgs []proto.ObservedMessage) error {
+	for _, m := range msgs {
+		text := m.Text
+		if len(text) > maxObservedText {
+			text = text[:maxObservedText]
+		}
+		var at any
+		if m.At != nil {
+			at = m.At.UTC().Format(time.RFC3339Nano)
+		}
+		if _, err := t.exec(`INSERT OR IGNORE INTO observed_messages(session_id, pos, role, tool, text, at) VALUES (?,?,?,?,?,?)`,
+			sessionID, m.Offset, m.Role, m.Tool, text, at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ObservedTranscript returns an observed session's conversation lines after
+// the given offset, oldest first.
+func (s *SQLite) ObservedTranscript(ctx context.Context, sessionID string, after int64, limit int) ([]proto.ObservedMessage, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 2000
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT pos, role, tool, text, at FROM observed_messages
+		WHERE session_id = ? AND pos > ? ORDER BY pos LIMIT ?`, sessionID, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []proto.ObservedMessage{}
+	for rows.Next() {
+		var m proto.ObservedMessage
+		var at *string
+		if err := rows.Scan(&m.Offset, &m.Role, &m.Tool, &m.Text, &at); err != nil {
+			return nil, err
+		}
+		if at != nil {
+			ts := parseTime(*at)
+			m.At = &ts
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+const untitledObserved = "（本机会话）"
+
+// firstPrompt is the first typed user message, a title of last resort.
+func firstPrompt(msgs []proto.ObservedMessage) string {
+	for _, m := range msgs {
+		if m.Role == proto.RoleUser && m.Text != "" {
+			return m.Text
+		}
+	}
+	return ""
 }
 
 func observedSummary(o *proto.ObservedSession) string {

@@ -123,6 +123,8 @@ function setConn(state) {
 }
 
 // ---------------------------------------------------------------- filters
+const RECENT_OBSERVED_MS = 24 * 3600 * 1000;
+
 function matches(s) {
   const f = S.filter;
   if (f.goal && s.goal_group_id !== f.goal) return false;
@@ -130,10 +132,13 @@ function matches(s) {
   if (f.node && s.node_id !== f.node) return false;
   if (f.agent && s.agent_kind !== f.agent) return false;
   if (f.project && s.project_id !== f.project) return false;
-  // Observed sessions only show under the "来源 → 本机观测" facet, so a
-  // node with hundreds of local transcripts does not flood the board.
-  if ((f.origin === "observed") !== (s.origin === "observed")) return false;
-  return true;
+  // Observed sessions: all of them under "来源 → 本机观测"; otherwise only
+  // those active in the last day, so a node with hundreds of local
+  // transcripts does not flood the board.
+  const observed = s.origin === "observed";
+  if (f.origin === "observed") return observed;
+  if (f.origin === "managed") return !observed;
+  return !observed || Date.now() - new Date(s.updated_at) < RECENT_OBSERVED_MS;
 }
 
 const visible = () => [...S.sessions.values()].filter((s) => !(s.state === "stopped" && !s.unread));
@@ -153,13 +158,14 @@ function renderSidebar() {
     <h3>机器组</h3>
     ${[...S.mgroups.values()].map((g) => facet("mgrp", g.id, g.name, count((s) => g.node_ids.includes(s.node_id)))).join("") || `<div class="facet muted">暂无</div>`}
     <h3>节点</h3>
-    ${[...S.nodes.values()].map((n) => facet("node", n.id, n.name, count((s) => s.node_id === n.id),
+    ${[...S.nodes.values()].filter((n) => n.admin_state !== "revoked").map((n) => facet("node", n.id, n.name, count((s) => s.node_id === n.id),
       `<span class="dot ${n.presence}" title="${n.presence === "online" ? "在线" : "离线"}"></span>`)).join("") || `<div class="facet muted">尚未纳管节点</div>`}
     <h3>智能体</h3>
     ${[...agents].sort().map((a) => facet("agent", a, agentName(a), count((s) => s.agent_kind === a))).join("") || `<div class="facet muted">暂无</div>`}
     <h3>项目</h3>
     ${[...S.projects.values()].map((p) => facet("project", p.id, p.name, count((s) => s.project_id === p.id))).join("") || `<div class="facet muted">暂无</div>`}
     <h3>来源</h3>
+    ${facet("origin", "managed", "托管任务", count((s) => s.origin !== "observed"))}
     ${facet("origin", "observed", "本机观测（只读）", count((s) => s.origin === "observed"))}
   `;
 }
@@ -208,13 +214,13 @@ function render() {
 }
 
 // ---------------------------------------------------------------- drawer
-let drawerData = { turns: [], events: [] };
+let drawerData = { turns: [], events: [], transcript: null };
 let refreshTimer = null;
 const refreshDrawerSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(loadDrawer, 250); };
 
 async function openSession(id) {
   S.selected = id;
-  drawerData = { turns: [], events: [] };
+  drawerData = { turns: [], events: [], transcript: null };
   $("#drawer").classList.remove("hidden");
   render();
   $("#drawer").innerHTML = `<div class="drawer-head" id="dh"></div><div class="drawer-body" id="db"><p class="muted">加载中…</p></div><div class="drawer-foot" id="df"></div>`;
@@ -234,6 +240,12 @@ async function loadDrawer() {
   const id = S.selected;
   if (!id) return;
   try {
+    if (S.sessions.get(id)?.origin === "observed") {
+      const t = await api("GET", `/v1/api/sessions/${id}/transcript?limit=2000`);
+      if (S.selected !== id) return;
+      drawerData = { turns: [], events: [], transcript: t };
+      return renderDrawerBody();
+    }
     const [turns, events] = await Promise.all([
       api("GET", `/v1/api/sessions/${id}/turns`),
       api("GET", `/v1/api/sessions/${id}/messages?limit=1000`),
@@ -285,7 +297,22 @@ function renderDrawerHead() {
     <div class="actions" style="justify-content:flex-end"><button class="primary" data-action="send" ${can.send ? "" : "disabled"}>发送</button></div>`;
 }
 
+function renderTranscript(list) {
+  if (!list.length) return `<p class="muted">还没有同步到对话内容（节点每 15 秒扫描一次）。</p>`;
+  const body = list.map((m) => m.role === "tool"
+    ? `<div class="msg tool"><b>${esc(m.tool)}</b> ${esc(m.text)}</div>`
+    : `<div class="msg ${m.role === "user" ? "user" : ""}">${esc(m.text)}${m.at ? ` <span class="muted when">${esc(ago(m.at))}</span>` : ""}</div>`).join("");
+  return `<div class="section-title">对话记录（${list.length} 条，只读）</div><div class="turn">${body}</div>`;
+}
+
 function renderDrawerBody() {
+  if (drawerData.transcript) {
+    const db = $("#db");
+    const atBottom = db.scrollHeight - db.scrollTop - db.clientHeight < 40;
+    db.innerHTML = renderTranscript(drawerData.transcript);
+    if (atBottom) db.scrollTop = db.scrollHeight;
+    return;
+  }
   const { turns, events } = drawerData;
   const plan = [...events].reverse().find((e) => e.kind === "plan.update");
   const byTurn = new Map();
@@ -478,7 +505,7 @@ function adminBody() {
   switch (adminTab) {
     case "nodes":
       return `<table><tr><th>节点</th><th>系统</th><th>状态</th><th>智能体</th><th>Daemon</th><th></th></tr>
-        ${[...S.nodes.values()].map((n) => `<tr>
+        ${[...S.nodes.values()].filter((n) => n.admin_state !== "revoked").map((n) => `<tr>
           <td><span class="dot ${n.presence}" style="display:inline-block"></span> ${esc(n.name)}<div class="mono muted">${esc(n.id)}</div></td>
           <td>${esc(n.os)}/${esc(n.arch)}</td>
           <td>${n.presence === "online" ? "在线" : "离线"} · ${{ active: "正常", cordoned: "已隔离", revoked: "已吊销" }[n.admin_state]}</td>
@@ -607,12 +634,34 @@ function showLogin(msg = "") {
   if (S.ws) { const ws = S.ws; S.ws = null; ws.close(); }
 }
 
-$("#login-form").addEventListener("submit", (ev) => {
+$("#login-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  S.token = $("#login-token").value.trim();
+  const user = $("#login-user").value.trim(), pass = $("#login-pass").value;
+  const token = $("#login-token").value.trim();
+  if (user) {
+    try {
+      const r = await fetch("/v1/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: user, password: pass }) });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) return showLogin(r.status === 429 ? "尝试过于频繁，请稍后再试" : body.error?.message || "登录失败");
+      S.token = body.token;
+    } catch (e) { return showLogin("无法连接 Hub：" + e.message); }
+  } else if (token) {
+    S.token = token;
+  } else {
+    return showLogin("请输入账号和密码");
+  }
+  $("#login-pass").value = "";
   localStorage.setItem("fleet.token", S.token);
   boot();
 });
+
+$("#btn-logout").onclick = async () => {
+  try { await api("POST", "/v1/api/logout"); } catch {}
+  S.token = "";
+  localStorage.removeItem("fleet.token");
+  showLogin();
+};
 
 async function boot() {
   if (!S.token) return showLogin();
@@ -620,6 +669,7 @@ async function boot() {
     await loadSnapshot();
   } catch (e) {
     if (e.message !== "unauthorized") showLogin("无法连接 Hub：" + e.message);
+    else showLogin("登录已失效，请重新登录");
     return;
   }
   $("#login").classList.add("hidden");

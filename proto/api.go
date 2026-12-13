@@ -197,6 +197,20 @@ type WSTicketResponse struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// LoginRequest is POST /v1/api/login (V0.5): operator username and password.
+type LoginRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// LoginResponse carries a bearer token that expires; use it like an admin
+// token. POST /v1/api/logout revokes it.
+type LoginResponse struct {
+	Token     string    `json:"token"`
+	Username  string    `json:"username"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 // WSTicketTTL bounds how long a ws ticket may sit unused.
 const WSTicketTTL = 60 * time.Second
 

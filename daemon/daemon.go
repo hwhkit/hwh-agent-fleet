@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
@@ -141,7 +143,7 @@ func (d *Daemon) emit(kind proto.EventKind, sessionID, commandID string, body an
 }
 
 func (d *Daemon) capabilities() []proto.Capability {
-	return []proto.Capability{proto.CapGitSummary, proto.CapObserveSessions}
+	return []proto.Capability{proto.CapGitSummary, proto.CapObserveSessions, proto.CapObserveTranscript}
 }
 
 func (d *Daemon) inventory(ctx context.Context) *proto.InventoryBody {
@@ -208,9 +210,25 @@ func Enroll(ctx context.Context, p Paths, hubURL, token, version string) (Config
 		return Config{}, err
 	}
 	cfg := Config{HubURL: hubURL, NodeID: er.NodeID, HeartbeatSec: er.HeartbeatSec}
-	if er.HubURL != "" {
+	// A node enrolling over loopback sits next to the hub and keeps talking
+	// to it that way (V0.5): the public URL may use a certificate the node
+	// does not trust, and the detour through the public address is pointless.
+	if er.HubURL != "" && !isLoopbackURL(hubURL) {
 		cfg.HubURL = er.HubURL
 	}
 	cb, _ := json.MarshalIndent(cfg, "", "  ")
 	return cfg, writeFileAtomic(p.DaemonConfig(), cb, 0o600)
+}
+
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	h := u.Hostname()
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }

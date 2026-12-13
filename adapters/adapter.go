@@ -77,6 +77,14 @@ type Adapter interface {
 	Discover(ctx context.Context) ([]proto.ObservedSession, error)
 }
 
+// Transcriber is implemented by adapters that can read an observed
+// session's conversation (V0.5). Transcript returns complete lines starting
+// at byte offset from, at most max messages, and the offset to continue at.
+// Read-only, like Discover.
+type Transcriber interface {
+	Transcript(ctx context.Context, nativeID string, from int64, max int) ([]proto.ObservedMessage, int64, error)
+}
+
 var (
 	regMu    sync.RWMutex
 	registry = map[proto.AgentKind]Adapter{}

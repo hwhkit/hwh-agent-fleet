@@ -12,6 +12,7 @@ package service
 import (
 	"fmt"
 	"os"
+	osuser "os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -23,6 +24,7 @@ type Spec struct {
 	Args    []string // after the executable, e.g. ["run", "--log", "..."]
 	Env     []string // KEY=VALUE pairs to set (e.g. AGENT_FLEET_HOME)
 	LogFile string
+	User    string // windows: DOMAIN\user or SID for the logon trigger (default: current user's SID)
 }
 
 const (
@@ -87,15 +89,16 @@ func Render(goos string, s Spec) (path, content string, err error) {
 		return filepath.Join(home, "Library", "LaunchAgents", Label+".plist"),
 			fmt.Sprintf(plistTmpl, Label, args.String(), env, log, log), nil
 	case "windows":
-		return "", windowsTaskScript(s), nil
+		return "", windowsTaskXML(s), nil
 	}
 	return "", "", fmt.Errorf("unsupported OS %s", goos)
 }
 
-// windowsTaskScript registers a logon task that starts the daemon with no
-// console window. Environment variables are set for the task's process via
-// a hidden PowerShell launcher.
-func windowsTaskScript(s Spec) string {
+// windowsTaskXML is a Task Scheduler definition for a logon task that starts
+// the daemon with no console window, restarting it on failure. Environment
+// variables are set through a hidden PowerShell launcher. It is registered
+// with schtasks.exe, which (unlike the ScheduledTasks cmdlets) needs no WMI.
+func windowsTaskXML(s Spec) string {
 	var launch strings.Builder
 	for _, e := range s.Env {
 		k, v, _ := strings.Cut(e, "=")
@@ -105,13 +108,32 @@ func windowsTaskScript(s Spec) string {
 	for _, a := range s.Args {
 		launch.WriteString(" " + psQuote(a))
 	}
-	inner := launch.String()
-	return fmt.Sprintf(`$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument %s
-$t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$st = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName %s -Action $a -Trigger $t -Settings $st -Description 'agent-fleet node daemon' -Force | Out-Null
-Start-ScheduledTask -TaskName %s
-`, psQuote("-NoProfile -NonInteractive -WindowStyle Hidden -Command "+psCmdArg(inner)), psQuote(TaskName), psQuote(TaskName))
+	user := s.User
+	if user == "" {
+		// The SID (user.Current().Uid on Windows) needs no account-name
+		// lookup, which some locked-down hosts refuse.
+		if u, err := osuser.Current(); err == nil {
+			user = u.Uid
+		}
+	}
+	args := "-NoProfile -NonInteractive -WindowStyle Hidden -Command " + psCmdArg(launch.String())
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>agent-fleet node daemon</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>%[1]s</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>%[1]s</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>powershell.exe</Command><Arguments>%[2]s</Arguments></Exec></Actions>
+</Task>
+`, xmlEscape(user), xmlEscape(args))
 }
 
 func systemdQuote(s string) string {

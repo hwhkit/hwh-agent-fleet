@@ -8,9 +8,11 @@
 package fake
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -115,4 +117,29 @@ func noteSuffix(n string) string {
 		return ""
 	}
 	return " (note: " + n + ")"
+}
+
+// Transcript serves "<role>: <text>" lines from <native id>.transcript next
+// to the AGENT_FLEET_FAKE_OBSERVED file (V0.5 tests).
+func (Adapter) Transcript(_ context.Context, nativeID string, from int64, max int) ([]proto.ObservedMessage, int64, error) {
+	path := os.Getenv("AGENT_FLEET_FAKE_OBSERVED")
+	if path == "" {
+		return nil, from, adapters.ErrUnsupported
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(path), nativeID+".transcript"))
+	if err != nil || int64(len(b)) < from {
+		return nil, from, nil
+	}
+	var out []proto.ObservedMessage
+	pos := from
+	for len(out) < max {
+		i := bytes.IndexByte(b[pos:], '\n')
+		if i < 0 {
+			break
+		}
+		role, text, _ := strings.Cut(string(b[pos:pos+int64(i)]), ": ")
+		out = append(out, proto.ObservedMessage{Offset: pos, Role: proto.MessageRole(role), Text: text})
+		pos += int64(i) + 1
+	}
+	return out, pos, nil
 }

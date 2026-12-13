@@ -58,6 +58,7 @@ func (*Adapter) Discover(ctx context.Context) ([]proto.ObservedSession, error) {
 			continue
 		}
 		o.NativeSessionID = strings.TrimSuffix(filepath.Base(f), ".jsonl")
+		transcriptPaths.Store(o.NativeSessionID, f)
 		o.AgentKind = proto.AgentClaudeCode
 		o.UpdatedAt = fi.ModTime().UTC()
 		out = append(out, o)

@@ -214,4 +214,18 @@ type ObservedSession struct {
 	Workdir         string    `json:"workdir"`
 	Title           string    `json:"title"`
 	UpdatedAt       time.Time `json:"updated_at"`
+	// Messages carries new conversation lines (V0.5, optional; only sent
+	// when the node advertises CapObserveTranscript).
+	Messages []ObservedMessage `json:"messages,omitempty"`
+}
+
+// ObservedMessage is one line of an observed session's conversation.
+// Offset is the line's byte offset in the native transcript and makes
+// delivery idempotent.
+type ObservedMessage struct {
+	Offset int64       `json:"offset"`
+	Role   MessageRole `json:"role"`
+	Tool   string      `json:"tool,omitempty"`
+	Text   string      `json:"text"`
+	At     *time.Time  `json:"at,omitempty"`
 }

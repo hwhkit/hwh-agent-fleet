@@ -2,20 +2,26 @@
 //
 //	fleet-hub [flags]                 run the hub
 //	fleet-hub backup -db X <file>     hot-backup the database (safe while running)
+//	fleet-hub user -db X -name N      create an operator or reset its password
+//	                                  (password from FLEET_PASSWORD or stdin)
 //	fleet-hub version
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"agentfleet/gui"
@@ -30,6 +36,8 @@ func main() {
 		switch os.Args[1] {
 		case "backup":
 			os.Exit(backup(os.Args[2:]))
+		case "user":
+			os.Exit(userCmd(os.Args[2:]))
 		case "version":
 			fmt.Println("fleet-hub", version)
 			return
@@ -44,10 +52,25 @@ func main() {
 	flag.IntVar(&cfg.EnrollPerMinute, "enroll-rate", 10, "max enroll attempts per source IP per minute")
 	adminToken := flag.String("admin-token", os.Getenv("FLEET_ADMIN_TOKEN"), "operator API token to register (env FLEET_ADMIN_TOKEN)")
 	noGUI := flag.Bool("no-gui", false, "do not serve the web console")
+	tlsListen := flag.String("tls-listen", "", "also serve HTTPS on this address, e.g. :443")
+	tlsCert := flag.String("tls-cert", "", "TLS certificate (PEM); empty with -tls-listen = self-signed")
+	tlsKey := flag.String("tls-key", "", "TLS private key (PEM)")
+	tlsHosts := flag.String("tls-hosts", "", "comma-separated IPs/DNS names for the self-signed certificate")
+	logPath := flag.String("log", "", "append logs to this file instead of stderr")
 	flag.Parse()
 	cfg.Version = version
 
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	var logw io.Writer = os.Stderr
+	if *logPath != "" {
+		f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "open log:", err)
+			os.Exit(1)
+		}
+		defer f.Close()
+		logw = f
+	}
+	log := slog.New(slog.NewTextHandler(logw, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -63,7 +86,15 @@ func main() {
 			log.Error("register admin token", "err", err)
 			os.Exit(1)
 		}
-	} else if has, err := st.HasAPITokens(ctx); err == nil && !has {
+	}
+	if u, pw := os.Getenv("FLEET_ADMIN_USER"), os.Getenv("FLEET_ADMIN_PASSWORD"); u != "" && pw != "" {
+		if err := st.SetOperatorPassword(ctx, u, pw); err != nil {
+			log.Error("set operator password", "err", err)
+			os.Exit(1)
+		}
+	}
+	hasOps, _ := st.HasOperators(ctx)
+	if has, err := st.HasAPITokens(ctx); *adminToken == "" && !hasOps && err == nil && !has {
 		b := make([]byte, 24)
 		_, _ = rand.Read(b)
 		tok := base64.RawURLEncoding.EncodeToString(b)
@@ -86,6 +117,28 @@ func main() {
 		defer cancel()
 		_ = httpSrv.Shutdown(sctx)
 	}()
+	if *tlsListen != "" {
+		cert, key := *tlsCert, *tlsKey
+		if cert == "" {
+			var err error
+			if cert, key, err = selfSigned(filepath.Join(filepath.Dir(cfg.DBPath), "tls"), *tlsHosts); err != nil {
+				log.Error("self-signed certificate", "err", err)
+				os.Exit(1)
+			}
+		}
+		tlsSrv := &http.Server{Addr: *tlsListen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			<-ctx.Done()
+			_ = tlsSrv.Close()
+		}()
+		go func() {
+			log.Info("fleet-hub listening (https)", "addr", *tlsListen, "cert", cert)
+			if err := tlsSrv.ListenAndServeTLS(cert, key); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("serve tls", "err", err)
+				os.Exit(1)
+			}
+		}()
+	}
 	log.Info("fleet-hub listening", "addr", cfg.Listen, "public_url", cfg.PublicURL, "version", version)
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("serve", "err", err)
@@ -112,5 +165,39 @@ func backup(args []string) int {
 		return 1
 	}
 	fmt.Println("backup written to", fs.Arg(0))
+	return 0
+}
+
+// userCmd creates an operator account or resets its password.
+func userCmd(args []string) int {
+	fs := flag.NewFlagSet("user", flag.ContinueOnError)
+	db := fs.String("db", "fleet-hub.db", "SQLite database path")
+	name := fs.String("name", "", "operator username")
+	if err := fs.Parse(args); err != nil || *name == "" {
+		fmt.Fprintln(os.Stderr, "usage: fleet-hub user [-db fleet-hub.db] -name USER   (password from FLEET_PASSWORD or stdin)")
+		return 2
+	}
+	pw := os.Getenv("FLEET_PASSWORD")
+	if pw == "" {
+		fmt.Fprint(os.Stderr, "password: ")
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && line == "" {
+			fmt.Fprintln(os.Stderr, "read password:", err)
+			return 1
+		}
+		pw = strings.TrimRight(line, "\r\n")
+	}
+	ctx := context.Background()
+	st, err := store.OpenSQLite(ctx, *db)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "open:", err)
+		return 1
+	}
+	defer st.Close()
+	if err := st.SetOperatorPassword(ctx, *name, pw); err != nil {
+		fmt.Fprintln(os.Stderr, "user:", err)
+		return 1
+	}
+	fmt.Printf("operator %q saved; sign in to the web console with it\n", *name)
 	return 0
 }

@@ -38,6 +38,7 @@ type Server struct {
 
 	tickets tickets
 	enroll  *rateLimiter
+	login   *rateLimiter
 }
 
 func New(cfg Config, st *store.SQLite, log *slog.Logger) *Server {
@@ -50,7 +51,8 @@ func New(cfg Config, st *store.SQLite, log *slog.Logger) *Server {
 	}
 	s := &Server{cfg: cfg, store: st, log: log, mux: http.NewServeMux(),
 		changeCh: make(chan struct{}), nodes: map[string]*nodeConn{},
-		enroll: newRateLimiter(cfg.EnrollPerMinute, time.Minute)}
+		enroll: newRateLimiter(cfg.EnrollPerMinute, time.Minute),
+		login:  newRateLimiter(10, time.Minute)}
 	st.SetNotifiers(s.notifyChange, s.wakeNode)
 	s.routes()
 	return s
@@ -111,6 +113,8 @@ func (s *Server) routes() {
 
 	// GUI plane (operator bearer auth)
 	api := func(pattern string, h http.HandlerFunc) { s.mux.HandleFunc(pattern, s.auth(h)) }
+	s.mux.HandleFunc("POST /v1/api/login", s.handleLogin)
+	api("POST /v1/api/logout", s.handleLogout)
 	api("GET /v1/api/snapshot", s.handleSnapshot)
 	api("GET /v1/api/sync", s.handleSync)
 	s.mux.HandleFunc("GET /v1/api/stream", s.streamAuth(s.handleStream))
@@ -132,6 +136,7 @@ func (s *Server) routes() {
 	api("GET /v1/api/sessions/{id}", s.handleGetSession)
 	api("GET /v1/api/sessions/{id}/turns", s.handleListTurns)
 	api("GET /v1/api/sessions/{id}/messages", s.handleListMessages)
+	api("GET /v1/api/sessions/{id}/transcript", s.handleTranscript)
 	api("POST /v1/api/sessions/{id}/messages", s.idempotent(s.handleFollowUp))
 	api("POST /v1/api/sessions/{id}/{action}", s.handleSessionAction)
 	api("POST /v1/api/dispatches", s.idempotent(s.handleDispatch))

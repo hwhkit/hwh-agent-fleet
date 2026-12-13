@@ -63,7 +63,13 @@ func (t *txn) insertSession(s proto.Session) error {
 
 // saveSession writes all mutable fields and emits a change.
 func (t *txn) saveSession(s *proto.Session) error {
-	s.UpdatedAt = time.Now().UTC()
+	return t.saveSessionAt(s, time.Now())
+}
+
+// saveSessionAt is saveSession with an explicit updated_at: observed sessions
+// keep the native session's last activity, not the time it was synced.
+func (t *txn) saveSessionAt(s *proto.Session, at time.Time) error {
+	s.UpdatedAt = at.UTC()
 	var wt, usage, git any
 	if s.GitSummary != nil {
 		git = mustJSON(s.GitSummary)
