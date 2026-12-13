@@ -11,6 +11,7 @@
   - 右侧：功能列表（新任务、节点、机器组、目标组、项目、纳管新机器、急停）与当前对话的详情、进度、同批任务；窄屏时收起，工具栏按钮切换。
 - **设计约定**：系统字体与按字号调整的字距；工具栏、提示用半透明材质；颜色随浅色/深色模式变化；按下即反馈；适配 `prefers-reduced-motion`、`prefers-reduced-transparency`、`prefers-contrast`。
 - **同步**：登录后先拉 `GET /v1/api/snapshot`，再用快照的 `hub_seq` 作为游标打开 `WSS /v1/api/stream?after=`。断线后指数退避重连，重连时从当前游标继续（见当前生效 `protocol.md` §5.3，索引在 `docs/README.md`）。
+- **本地缓存（V0.6）**：实体、变更游标和打开过的对话（最近 200 个）存在浏览器 IndexedDB。再次打开时先渲染缓存（Hub 连不上也能查看），再用 `GET /v1/api/sync?after=<游标>` 只拉离开期间的变化；对话按 `after_event` / 偏移只补新增内容。`hub_id` 不一致或游标失效时回退到全量快照。缓存按账号隔离，退出登录或换账号时清空。页面文件带 ETag，未变化时返回 304。
 - 按钮是否可用由会话状态决定，与 `proto.SessionMachine` 保持一致。
 - 所有来自 Hub 或 Agent 的文本都经过 `esc()` 转义后再渲染。
 

@@ -589,17 +589,43 @@ func (s *SQLite) ListSessions(ctx context.Context, f proto.SessionFilter) ([]pro
 
 // SessionEvents returns the archived transcript-ish events for the detail drawer.
 func (s *SQLite) SessionEvents(ctx context.Context, sessionID, turnID string, limit int) ([]proto.EventPayload, error) {
+	return s.SessionEventsAfter(ctx, sessionID, turnID, "", limit)
+}
+
+// SessionEventsAfter is SessionEvents for a client that already holds
+// everything up to afterEvent (V0.6): it returns the events that follow it,
+// oldest first. An unknown afterEvent (pruned, or from another hub) is
+// ErrCursorExpired, so the client reloads in full.
+func (s *SQLite) SessionEventsAfter(ctx context.Context, sessionID, turnID, afterEvent string, limit int) ([]proto.EventPayload, error) {
 	if limit <= 0 || limit > 2000 {
 		limit = 500
 	}
 	q := `SELECT id, kind, session_id, command_id, at, body FROM events WHERE session_id = ?
 		AND kind IN ('session.message','plan.update','git.summary','approval.requested','turn.started','turn.completed')`
 	args := []any{sessionID}
+	if afterEvent != "" {
+		var seq int64
+		err := s.db.QueryRowContext(ctx, `SELECT seq FROM events WHERE id = ? AND session_id = ?`, afterEvent, sessionID).Scan(&seq)
+		if isNoRows(err) {
+			return nil, &proto.APIError{Code: proto.ErrCursorExpired, Message: "after_event is no longer known; reload the conversation"}
+		}
+		if err != nil {
+			return nil, err
+		}
+		q += ` AND seq > ?`
+		args = append(args, seq)
+	}
 	if turnID != "" {
 		q += ` AND json_extract(body, '$.turn_id') = ?`
 		args = append(args, turnID)
 	}
-	q += ` ORDER BY seq DESC LIMIT ?`
+	// Without a cursor: the newest limit events. With one: the next limit
+	// events after it, so a client pages forward until it gets fewer.
+	if afterEvent != "" {
+		q += ` ORDER BY seq ASC LIMIT ?`
+	} else {
+		q += ` ORDER BY seq DESC LIMIT ?`
+	}
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -617,9 +643,10 @@ func (s *SQLite) SessionEvents(ctx context.Context, sessionID, turnID string, li
 		e.SessionID, e.CommandID, e.At, e.Body = sid.String, cid.String, parseTime(at), json.RawMessage(body)
 		out = append(out, e)
 	}
-	// newest-first query, oldest-first result
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
+	if afterEvent == "" { // newest-first query, oldest-first result
+		for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+			out[i], out[j] = out[j], out[i]
+		}
 	}
 	return out, rows.Err()
 }

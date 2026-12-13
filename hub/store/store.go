@@ -34,7 +34,8 @@ const SchemaVersion = 1
 
 // SQLite implements the hub store.
 type SQLite struct {
-	db *sql.DB
+	db    *sql.DB
+	hubID string
 
 	mu        sync.Mutex
 	onChange  func()
@@ -74,8 +75,35 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 			return nil, err
 		}
 	}
-	return &SQLite{db: db}, nil
+	id, err := ensureHubID(ctx, db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &SQLite{db: db, hubID: id}, nil
 }
+
+// ensureHubID returns the database's random identity, creating it once.
+func ensureHubID(ctx context.Context, db *sql.DB) (string, error) {
+	var v string
+	err := db.QueryRowContext(ctx, `SELECT value FROM hub_settings WHERE key = ?`, proto.SettingHubID).Scan(&v)
+	if err == nil {
+		var id string
+		if json.Unmarshal([]byte(v), &id) == nil && id != "" {
+			return id, nil
+		}
+	} else if !isNoRows(err) {
+		return "", err
+	}
+	id := "hub_" + proto.NewMsgID()
+	b, _ := json.Marshal(id)
+	_, err = db.ExecContext(ctx, `INSERT INTO hub_settings(key, value, updated_at) VALUES (?,?,?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, proto.SettingHubID, string(b), now())
+	return id, err
+}
+
+// HubID is the database's identity (see proto.SyncResponse.HubID).
+func (s *SQLite) HubID() string { return s.hubID }
 
 func (s *SQLite) Close() error { return s.db.Close() }
 

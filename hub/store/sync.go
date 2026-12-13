@@ -12,7 +12,7 @@ func (s *SQLite) ChangesAfter(ctx context.Context, after uint64, limit int) (pro
 	if limit <= 0 || limit > 2000 {
 		limit = 500
 	}
-	resp := proto.SyncResponse{Changes: []proto.Change{}, Next: after}
+	resp := proto.SyncResponse{Changes: []proto.Change{}, Next: after, HubID: s.hubID}
 	rows, err := s.db.QueryContext(ctx, `SELECT hub_seq, entity, entity_id, op, data, ts FROM changes
 		WHERE hub_seq > ? ORDER BY hub_seq LIMIT ?`, after, limit+1)
 	if err != nil {
@@ -51,7 +51,7 @@ func (s *SQLite) HubSeq(ctx context.Context) (uint64, error) {
 // cursor is read first, so replaying changes after it may repeat (idempotent
 // upserts) but never miss anything.
 func (s *SQLite) Snapshot(ctx context.Context) (proto.Snapshot, error) {
-	var snap proto.Snapshot
+	snap := proto.Snapshot{HubID: s.hubID}
 	var err error
 	if snap.HubSeq, err = s.HubSeq(ctx); err != nil {
 		return snap, err

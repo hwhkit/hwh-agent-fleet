@@ -109,6 +109,7 @@ func main() {
 	}
 	if *guiDir != "" && !*noGUI {
 		cfg.GUI = os.DirFS(*guiDir)
+		cfg.GUIFromDisk = true
 	} else if !*noGUI {
 		cfg.GUI = gui.FS()
 	}

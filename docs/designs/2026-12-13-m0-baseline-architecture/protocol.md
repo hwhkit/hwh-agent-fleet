@@ -180,13 +180,13 @@ sequenceDiagram
 | POST | `/v1/api/login/challenge` | V0.6：`{username, client_nonce}` → `{mechanism, challenge_id, nonce, salt, iterations, expires_at}`；未知账号也返回同样形态的质询（不暴露账号是否存在） |
 | POST | `/v1/api/login` | V0.6：`{username, challenge_id, client_proof}` → `{token, username, expires_at, server_signature}`；两个登录接口都无需鉴权，共用按来源 IP 每分钟 20 次限流（`429`），错误一律 `401`。V0.5 的 `{username, password}` 明文形式已移除 |
 | POST | `/v1/api/logout` | V0.5：吊销当前请求使用的令牌 |
-| GET | `/v1/api/snapshot` | 全量快照 + `hub_seq`（首次打开或游标过期时） |
-| GET | `/v1/api/sync?after=<hub_seq>&limit=500` | 增量变更流 `{changes[], next, has_more}`；游标早于保留窗口 → `410 cursor_expired` |
+| GET | `/v1/api/snapshot` | 全量快照 + `hub_seq` + `hub_id`（首次打开、游标过期或 `hub_id` 变化时）。V0.6 起 `hub_id` 是数据库创建时生成的随机标识，客户端只在 `hub_id` 相同时才能用缓存的游标续传 |
+| GET | `/v1/api/sync?after=<hub_seq>&limit=500` | 增量变更流 `{changes[], next, has_more, hub_id}`；游标早于保留窗口 → `410 cursor_expired` |
 | POST | `/v1/api/ws-ticket` | 签发一次性 WebSocket 票据 `{ticket, expires_at}`（60 秒） |
 | GET(WS) | `/v1/api/stream?after=<hub_seq>&ticket=<ticket>` | 先补发再实时推送；每帧是一个 `SyncResponse`；空闲 25 秒发一次 ping |
 | GET | `/v1/api/nodes` `/nodes/{id}` `/machine-groups` `/goal-groups` `/projects` `/approvals`（待决） | 列表 / 详情 |
 | GET | `/v1/api/sessions?goal=&mgrp=&node=&agent=&project=&state=&attention=&unread=` | 多维筛选 |
-| GET | `/v1/api/sessions/{id}` `/sessions/{id}/turns` `/sessions/{id}/messages?turn=` | 详情 |
+| GET | `/v1/api/sessions/{id}` `/sessions/{id}/turns` `/sessions/{id}/messages?turn=&limit=&after_event=` | 详情。`messages` 默认返回最新 `limit` 条（旧→新）；V0.6 带 `after_event=<event_id>` 时返回该事件之后的 `limit` 条，客户端据此向后翻页，未知的 `after_event` → `410 cursor_expired` |
 | GET | `/v1/api/sessions/{id}/transcript?after=<offset>&limit=` | V0.5：观测会话的对话行 `[{offset, role, tool, text, at}]`，按 offset 升序，默认从头开始，最多 2000 行 |
 | GET | `/v1/api/inbox` | 按注意力分桶的计数与列表 |
 | POST | `/v1/api/dispatches` | 派发：`{id?, instruction, target, autonomy?, goal_group_id?, workdir_mode?, ttl_sec?}`。`ttl_sec` 省略表示一直等节点上线；过期后指令变为 `expired`，会话变为 `failed`。离线不算跳过原因；被跳过的节点（已隔离、未安装该 Agent、项目在该节点没有检出位置）在 `skipped[]` 中返回 |

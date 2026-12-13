@@ -91,3 +91,28 @@ func TestResetPresence(t *testing.T) {
 		t.Fatalf("presence %q, change rows %d", p, changes)
 	}
 }
+
+// The hub_id survives restarts: it is what lets a client trust its cursor.
+func TestHubIDStable(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.db")
+	st, err := OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := st.HubID()
+	snap, _ := st.Snapshot(ctx)
+	st.Close()
+	if st, err = OpenSQLite(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if id == "" || st.HubID() != id || snap.HubID != id {
+		t.Fatalf("hub id %q, after reopen %q, snapshot %q", id, st.HubID(), snap.HubID)
+	}
+	other, _ := OpenSQLite(ctx, filepath.Join(t.TempDir(), "other.db"))
+	defer other.Close()
+	if other.HubID() == id {
+		t.Fatal("two databases share a hub id")
+	}
+}

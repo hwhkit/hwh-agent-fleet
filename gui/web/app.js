@@ -14,7 +14,7 @@ const S = {
   user: localStorage.getItem("fleet.user") || "",
   nodes: new Map(), mgroups: new Map(), goals: new Map(), projects: new Map(),
   sessions: new Map(), approvals: new Map(),
-  cursor: 0, ws: null, wsRetry: 0,
+  cursor: 0, hubId: "", ws: null, wsRetry: 0,
   filter: { status: "all", origin: "", node: "", agent: "", project: "", goal: "", mgrp: "", q: "" },
   view: "empty", // empty | session | new
   selected: null,
@@ -90,20 +90,110 @@ async function api(method, path, body, headers = {}) {
   return data;
 }
 
+// ---------------------------------------------------------------- local cache
+// The console keeps what it has seen in IndexedDB (V0.6): the entities with
+// their change-feed cursor, and each opened conversation with its own
+// cursor. A reload renders from the cache at once and then fetches only what
+// changed since. The cache belongs to one user on one hub (hub_id) and is
+// wiped on logout or when either differs: conversations can be sensitive.
+const CACHE_VERSION = 1;
+const CONV_KEEP = 200; // conversations kept, most recently opened first
+let dbp = null;
+function idb() {
+  if (!("indexedDB" in window)) return Promise.reject(new Error("no IndexedDB"));
+  return dbp ??= new Promise((resolve, reject) => {
+    const req = indexedDB.open("agent-fleet", 1);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore("kv");
+      req.result.createObjectStore("conv");
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbDo(store, mode, fn) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, mode);
+    const req = fn(tx.objectStore(store));
+    tx.oncomplete = () => resolve(req?.result);
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
+}
+const cacheGet = (store, key) => idbDo(store, "readonly", (os) => os.get(key)).catch(() => undefined);
+const cachePut = (store, key, val) => idbDo(store, "readwrite", (os) => os.put(val, key)).catch(() => {});
+async function cacheClear() {
+  await idbDo("kv", "readwrite", (os) => os.clear()).catch(() => {});
+  await idbDo("conv", "readwrite", (os) => os.clear()).catch(() => {});
+}
+
+let saveTimer = null;
+function saveSoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => cachePut("kv", "state", {
+    v: CACHE_VERSION, owner: S.user, hubId: S.hubId, cursor: S.cursor, emergency: S.emergency, savedAt: Date.now(),
+    nodes: [...S.nodes.values()], mgroups: [...S.mgroups.values()], goals: [...S.goals.values()],
+    projects: [...S.projects.values()], sessions: [...S.sessions.values()], approvals: [...S.approvals.values()],
+  }), 800);
+}
+
+// restoreCache fills S from IndexedDB; false when there is nothing usable.
+async function restoreCache() {
+  const c = await cacheGet("kv", "state");
+  if (!c || c.v !== CACHE_VERSION || c.owner !== S.user || !c.hubId) return false;
+  upsert(S.nodes, c.nodes); upsert(S.mgroups, c.mgroups); upsert(S.goals, c.goals);
+  upsert(S.projects, c.projects); upsert(S.sessions, c.sessions); upsert(S.approvals, c.approvals);
+  S.emergency = c.emergency;
+  S.cursor = c.cursor;
+  S.hubId = c.hubId;
+  return true;
+}
+
+async function saveConversation(id, data) {
+  await cachePut("conv", id, { ...data, hubId: S.hubId, openedAt: Date.now() });
+  // Keep the most recently opened conversations only.
+  const all = await idbDo("conv", "readonly", (os) => os.getAllKeys()).catch(() => []);
+  if (all.length <= CONV_KEEP) return;
+  const metas = await Promise.all(all.map(async (k) => [k, (await cacheGet("conv", k))?.openedAt || 0]));
+  metas.sort((a, b) => b[1] - a[1]);
+  await idbDo("conv", "readwrite", (os) => { for (const [k] of metas.slice(CONV_KEEP)) os.delete(k); });
+}
+
 // ---------------------------------------------------------------- sync
 function upsert(map, list) { map.clear(); for (const x of list || []) map.set(x.id, x); }
 
 async function loadSnapshot() {
   const snap = await api("GET", "/v1/api/snapshot");
+  if (S.hubId && snap.hub_id !== S.hubId) await cacheClear(); // another or a reset hub
   upsert(S.nodes, snap.nodes); upsert(S.mgroups, snap.machine_groups); upsert(S.goals, snap.goal_groups);
   upsert(S.projects, snap.projects); upsert(S.sessions, snap.sessions); upsert(S.approvals, snap.approvals);
   S.emergency = snap.emergency;
   S.cursor = snap.hub_seq;
+  S.hubId = snap.hub_id;
+  saveSoon();
+}
+
+// catchUp replays the change feed after the cached cursor. It throws
+// "stale" when the cache cannot be resumed (another hub, or expired).
+async function catchUp() {
+  for (;;) {
+    let page;
+    try {
+      page = await api("GET", `/v1/api/sync?after=${S.cursor}&limit=2000`);
+    } catch (e) {
+      if (/HTTP 410|cursor/.test(e.message)) throw new Error("stale");
+      throw e;
+    }
+    if (page.hub_id && page.hub_id !== S.hubId) throw new Error("stale");
+    applyChanges(page, true);
+    if (!page.has_more) break;
+  }
+  render();
 }
 
 const ENTITY_MAP = { node: "nodes", machine_group: "mgroups", goal_group: "goals", project: "projects", session: "sessions" };
 
-function applyChanges(resp) {
+function applyChanges(resp, quiet = false) {
   let touchedSelected = false;
   for (const c of resp.changes) {
     S.cursor = Math.max(S.cursor, c.hub_seq);
@@ -117,6 +207,8 @@ function applyChanges(resp) {
     }
     if (S.selected && (c.entity_id === S.selected || c.data?.session_id === S.selected)) touchedSelected = true;
   }
+  if (resp.changes.length) saveSoon();
+  if (quiet) return;
   render();
   if (touchedSelected) refreshStreamSoon();
 }
@@ -286,6 +378,13 @@ async function openSession(id) {
     <div class="stream" id="stream"><div class="stream-inner"><p class="notice">加载中…</p></div></div>
     <div class="dock"><div class="dock-inner" id="dock"></div></div>`;
   render();
+  const cached = await cacheGet("conv", id);
+  if (S.selected !== id) return;
+  if (cached && cached.hubId === S.hubId) {
+    streamData = { turns: cached.turns || [], events: cached.events || [], transcript: cached.transcript || null };
+    renderStream();
+    renderRail();
+  }
   await loadStream();
   const s = S.sessions.get(id);
   if (s?.unread) api("POST", `/v1/api/sessions/${id}/read`).catch(() => {});
@@ -309,14 +408,31 @@ async function loadStream() {
       if (S.selected !== id) return;
       if (prev && !t.length) return;
       streamData = { turns: [], events: [], transcript: (prev || []).concat(t).slice(-2000) };
+      saveConversation(id, streamData);
       return renderStream();
     }
-    const [turns, events] = await Promise.all([
-      api("GET", `/v1/api/sessions/${id}/turns`),
-      api("GET", `/v1/api/sessions/${id}/messages?limit=1000`),
-    ]);
+    // Turns are few and change state, so they are always refetched; events
+    // only ever append, so only those after the last cached one are fetched.
+    const turnsP = api("GET", `/v1/api/sessions/${id}/turns`);
+    let events = streamData.events || [];
+    if (events.length) {
+      try {
+        for (;;) {
+          const more = await api("GET", `/v1/api/sessions/${id}/messages?limit=1000&after_event=${encodeURIComponent(events[events.length - 1].event_id)}`);
+          events = events.concat(more);
+          if (more.length < 1000) break;
+        }
+      } catch (e) {
+        if (!/after_event|HTTP 410/.test(e.message)) throw e;
+        events = await api("GET", `/v1/api/sessions/${id}/messages?limit=1000`);
+      }
+    } else {
+      events = await api("GET", `/v1/api/sessions/${id}/messages?limit=1000`);
+    }
+    const turns = await turnsP;
     if (S.selected !== id) return;
-    streamData = { turns, events, transcript: null };
+    streamData = { turns, events: events.slice(-1000), transcript: null };
+    saveConversation(id, streamData);
     renderStream();
     renderRail();
   } catch (e) {
@@ -872,6 +988,7 @@ $("#login-form").addEventListener("submit", async (ev) => {
     return showLogin("请输入账号和密码");
   }
   $("#login-pass").value = "";
+  if (localStorage.getItem("fleet.user") !== S.user) await cacheClear();
   localStorage.setItem("fleet.token", S.token);
   localStorage.setItem("fleet.user", S.user);
   boot();
@@ -881,21 +998,36 @@ $("#btn-logout").onclick = async () => {
   try { await api("POST", "/v1/api/logout"); } catch {}
   S.token = "";
   localStorage.removeItem("fleet.token");
+  await cacheClear(); // conversations stay on this device only while signed in
+  S.hubId = "";
   showLogin();
 };
 
-async function boot() {
-  if (!S.token) return showLogin();
-  try {
-    await loadSnapshot();
-  } catch (e) {
-    if (e.message !== "unauthorized") showLogin("无法连接 Hub：" + e.message);
-    return;
-  }
+function showApp() {
   $("#login").classList.add("hidden");
   $("#app").classList.remove("hidden");
   $("#who").textContent = S.user ? `已登录：${S.user}` : "";
   render();
+}
+
+// Boot from the local cache when there is one: the console appears at once
+// (even with the hub unreachable) and then catches up with what changed.
+async function boot() {
+  if (!S.token) return showLogin();
+  const cached = await restoreCache();
+  if (cached) { showApp(); setConn("down"); $("#conn").textContent = "正在同步…"; }
+  try {
+    if (cached) {
+      try { await catchUp(); } catch (e) { if (e.message !== "stale") throw e; await loadSnapshot(); }
+    } else {
+      await loadSnapshot();
+    }
+  } catch (e) {
+    if (e.message === "unauthorized") return;
+    if (!cached) return showLogin("无法连接 Hub：" + e.message);
+    toast("暂时连不上 Hub，显示的是本地缓存");
+  }
+  showApp();
   connectStream();
 }
 

@@ -20,6 +20,7 @@ type Config struct {
 	DBPath       string
 	HeartbeatSec int
 	GUI          fs.FS // optional static console served at /
+	GUIFromDisk  bool  // GUI is a live directory (-gui-dir): do not cache ETags
 	Version      string
 
 	RetainDays      int // archived events older than this are pruned (0 = keep)
@@ -172,7 +173,7 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proto": proto.ProtocolVersion, "version": s.cfg.Version})
 	})
 	if s.cfg.GUI != nil {
-		s.mux.Handle("GET /", http.FileServerFS(s.cfg.GUI))
+		s.mux.Handle("GET /", guiHandler(s.cfg.GUI, s.cfg.GUIFromDisk))
 	}
 }
 

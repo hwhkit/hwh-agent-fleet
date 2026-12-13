@@ -279,6 +279,23 @@ func TestEndToEnd(t *testing.T) {
 	if !hasMessage(msgs, "echo: second") {
 		t.Fatalf("messages missing assistant reply: %d events", len(msgs))
 	}
+	// V0.6 resumable reads: a cached cursor resumes only from the same hub,
+	// and messages page forward from the last event a client holds.
+	var snapAll proto.Snapshot
+	e.do("GET", "/v1/api/snapshot", nil, &snapAll)
+	var syncPage proto.SyncResponse
+	e.do("GET", fmt.Sprintf("/v1/api/sync?after=%d", snapAll.HubSeq), nil, &syncPage)
+	if snapAll.HubID == "" || syncPage.HubID != snapAll.HubID {
+		t.Fatalf("hub_id: snapshot %q, sync %q", snapAll.HubID, syncPage.HubID)
+	}
+	var tail []proto.EventPayload
+	e.do("GET", "/v1/api/sessions/"+s1.ID+"/messages?after_event="+msgs[0].EventID, nil, &tail)
+	if len(tail) != len(msgs)-1 || (len(tail) > 0 && tail[0].EventID != msgs[1].EventID) {
+		t.Fatalf("messages after_event: got %d, want %d", len(tail), len(msgs)-1)
+	}
+	if code := e.do("GET", "/v1/api/sessions/"+s1.ID+"/messages?after_event=evt_unknown", nil, nil); code != http.StatusGone {
+		t.Fatalf("unknown after_event: want 410, got %d", code)
+	}
 
 	// 4. Gated session: approval round trip through the inbox.
 	s2 := dispatch("please approve the deploy", proto.AutonomyGated)

@@ -101,10 +101,15 @@ type SyncResponse struct {
 	Changes []Change `json:"changes"`
 	Next    uint64   `json:"next"`
 	HasMore bool     `json:"has_more"`
+	// HubID identifies the database the cursor belongs to (V0.6): a client
+	// holding a cached cursor from another hub (or a reset one) must reload
+	// the snapshot instead of resuming.
+	HubID string `json:"hub_id,omitempty"`
 }
 
 type Snapshot struct {
 	HubSeq        uint64         `json:"hub_seq"`
+	HubID         string         `json:"hub_id,omitempty"` // V0.6, see SyncResponse.HubID
 	Nodes         []Node         `json:"nodes"`
 	MachineGroups []MachineGroup `json:"machine_groups"`
 	GoalGroups    []GoalGroup    `json:"goal_groups"`
@@ -180,6 +185,9 @@ type EmergencyState struct {
 }
 
 const SettingEmergencyStop = "emergency_stop"
+
+// SettingHubID holds the hub_id created with the database (V0.6).
+const SettingHubID = "hub_id"
 
 type SendMessageRequest struct {
 	Text string `json:"text"`

@@ -383,7 +383,8 @@ func (s *Server) handleListTurns(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	v, err := s.store.SessionEvents(r.Context(), r.PathValue("id"), r.URL.Query().Get("turn"), limit)
+	q := r.URL.Query()
+	v, err := s.store.SessionEventsAfter(r.Context(), r.PathValue("id"), q.Get("turn"), q.Get("after_event"), limit)
 	respond(w, http.StatusOK, v, err)
 }
 
