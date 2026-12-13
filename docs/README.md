@@ -182,8 +182,8 @@ git push origin release/v0.1 v0.1.1
 
 | 分支 | 类型 | 状态 | 基准 / 关联里程碑 | 说明 |
 |---|---|---|---|---|
-| `main` | 主干 | `active` | M1（`a6486da`） | 等待按顺序合入下列分支的 PR |
-| `docs/merge-architecture-review` | 工作分支 | `review` | M0.5 | 评审分支与 M1 的合并结果（冲突已解决）；待 PR 合入 `main` |
+| `main` | 主干 | `active` | V0.5 | 与最新正式版一致；各版本按顺序快进合入 |
+| `docs/merge-architecture-review` | 工作分支 | `merged` | M0.5 | 评审分支与 M1 的合并结果；已随 v0.4.0 进入 `main` |
 | `feat/v0.1` | 工作分支 | `released` | V0.1 | V0.1 开发线：`v0.1.0-dev` → `v0.1.0-test` |
 | `release/v0.1` | 版本分支 | `maintained` | V0.1 | 正式版 `v0.1.0`；只收补丁 |
 | `feat/v0.2` | 工作分支 | `released` | V0.2 | 基于 `v0.1.0`：`v0.2.0-dev` → `v0.2.0-test` |
@@ -191,7 +191,9 @@ git push origin release/v0.1 v0.1.1
 | `feat/v0.3` | 工作分支 | `released` | V0.3 | 基于 `v0.2.0`：`v0.3.0-dev` → `v0.3.0-test` |
 | `release/v0.3` | 版本分支 | `maintained` | V0.3 | 正式版 `v0.3.0`；只收补丁 |
 | `feat/v0.4` | 工作分支 | `released` | V0.4 | 基于 `v0.3.0`：`v0.4.0-dev` → `v0.4.0-test` |
-| `release/v0.4` | 版本分支 | `active` | V0.4 | 正式版 `v0.4.0`；当前最新版本 |
+| `release/v0.4` | 版本分支 | `maintained` | V0.4 | 正式版 `v0.4.0`；只收补丁 |
+| `feat/v0.5` | 工作分支 | `released` | V0.5 | 基于 `v0.4.0`：`v0.5.0-dev` → `v0.5.0-test` |
+| `release/v0.5` | 版本分支 | `active` | V0.5 | 正式版 `v0.5.0`；当前最新版本 |
 
 ---
 
@@ -207,6 +209,7 @@ git push origin release/v0.1 v0.1.1
 | **Design** | 状态机规范 | [designs/2026-12-13-m0-baseline-architecture/state-machines.md](designs/2026-12-13-m0-baseline-architecture/state-machines.md) | `active` | M0 | 7 个核心状态机（由 `cmd/fsmdoc` 从 `proto/states.go` 自动生成） |
 | **Design** | Adapter 与 Runner 契约 | [designs/2026-12-13-m0-baseline-architecture/adapters.md](designs/2026-12-13-m0-baseline-architecture/adapters.md) | `active` | M0 | Adapter 接口、runner 本地控制通道（AF_UNIX / Windows 命名管道）、各 Agent 映射（Claude 已按 2.1.302 验证） |
 | **Design** | M0.5 设计修订规格 | [designs/2026-12-13-m0.5-design-updates/design-updates.md](designs/2026-12-13-m0.5-design-updates/design-updates.md) | `review` | M0.5 | 针对 M0 基线的协议/状态机/Schema/跨平台/安全/GUI 详细修订案 |
+| **Plan** | V0.5 开箱交付 | [plans/2026-12-13-v0.5-deployable-delivery/plan.md](plans/2026-12-13-v0.5-deployable-delivery/plan.md) | `done` | V0.5 | 账号密码登录、内置 HTTPS、观测会话对话同步、Windows 一键部署 |
 | **Plan** | V0.1–V0.4 版本路线图 | [plans/2026-12-13-v0.1-v0.4-release-roadmap/plan.md](plans/2026-12-13-v0.1-v0.4-release-roadmap/plan.md) | `done` | V0.1–V0.4 | 按版本切分的剩余评审项与新功能，dev / test / release 三段发版流程 |
 | **Plan** | M0.5 收口与 M1–M3 路线图 | [plans/2026-12-13-m0.5-revision-and-roadmap/plan.md](plans/2026-12-13-m0.5-revision-and-roadmap/plan.md) | `superseded` | M0.5–M3 | 排期已由 V0.1–V0.4 路线图取代；U-01~U-20 分级排期、M0.5 必改项与分阶段验收标准 |
 | **Idea** | 项目愿景与约束 | [ideas/2026-12-13-project-vision-and-constraints/vision.md](ideas/2026-12-13-project-vision-and-constraints/vision.md) | `active` | M0 | 项目背景、核心目标、五层雏形、最小侵入约束与选型讨论 |
@@ -224,6 +227,7 @@ git push origin release/v0.1 v0.1.1
   - [`designs/2026-12-13-m0-baseline-architecture/`](designs/2026-12-13-m0-baseline-architecture/architecture.md)：产出 M0 标准基线五份核心设计文档（架构、数据模型、协议 v1、状态机、Adapter 契约）。
   - [`designs/2026-12-13-m0.5-design-updates/`](designs/2026-12-13-m0.5-design-updates/design-updates.md)：产出 M0.5 详细设计修订案（区间推进防空洞死锁、两段式离线异步审批、WS 鉴权、三端进程隔离与 GUI 规格草案）。
 - **计划（Plans）**
+  - [`plans/2026-12-13-v0.5-deployable-delivery/`](plans/2026-12-13-v0.5-deployable-delivery/plan.md)：部署即可用——账号登录、HTTPS、本机对话同步，并在参考机器上完成部署验收。
   - [`plans/2026-12-13-v0.1-v0.4-release-roadmap/`](plans/2026-12-13-v0.1-v0.4-release-roadmap/plan.md)：M1 已先行落地，按 V0.1–V0.4 重排剩余工作，并确立 dev / test / release 三段式 Tag。
   - [`plans/2026-12-13-m0.5-revision-and-roadmap/`](plans/2026-12-13-m0.5-revision-and-roadmap/plan.md)：制定 M0.5 收口必改清单与 M1 → M2 → M3 分阶段实施路线图。
 - **管理规范**

@@ -32,10 +32,11 @@ GUI (内嵌 Web) ──HTTPS/WSS──▶ fleet-hub (公网 VPS) ◀──出站
 ```sh
 go build -o bin/ ./cmd/fleet-hub ./cmd/fleet-daemon
 
-# 1. 启动 Hub（会内嵌并提供 Web 控制台）
-bin/fleet-hub -listen :8080 -public-url http://localhost:8080 -admin-token <自定义令牌>
+# 1. 创建控制台账号，再启动 Hub（会内嵌并提供 Web 控制台）
+bin/fleet-hub user -db fleet-hub.db -name admin        # 交互输入密码（或用环境变量 FLEET_PASSWORD）
+bin/fleet-hub -listen :8080 -public-url http://localhost:8080
 
-# 2. 浏览器打开 http://localhost:8080，用令牌登录
+# 2. 浏览器打开 http://localhost:8080，用账号密码登录
 #    在「节点与配置 → 纳管新机器」生成一次性令牌，然后在目标机器上执行：
 fleet-daemon enroll --hub http://localhost:8080 --token <令牌>
 fleet-daemon run                 # 前台运行；或 fleet-daemon install 安装为开机（登录）自启的用户态服务
@@ -47,7 +48,8 @@ fleet-daemon run                 # 前台运行；或 fleet-daemon install 安�
 - 想不依赖真实 Agent 体验完整流程：以 `AGENT_FLEET_FAKE=1 fleet-daemon run` 启动，派发时选择 “Fake（测试）”。
 - 需要在同一台机器上跑多个节点时，用 `AGENT_FLEET_HOME=<目录>` 给每个节点隔离配置和状态目录。
 - 节点本地的硬限制（允许的项目根目录、Agent、最高自治档位、并发数、`extra_paths`、`env_deny`）写在 `policy.json` 中，见 [data-model.md §5](docs/designs/2026-12-13-m0-baseline-architecture/data-model.md)。
-- 想在控制台里看到节点上已有的 Claude 会话：`fleet-daemon run --observe`（只读）。
+- 想在控制台里看到节点上已有的 Claude 会话及其对话内容：`fleet-daemon run --observe`（只读）。
+- 公网部署（HTTPS、开机自启、Windows 一键安装脚本）见 [deploy/README.md](deploy/README.md)。
 - 公网部署（systemd + Caddy + 每晚备份）与三平台自启动见 [deploy/README.md](deploy/README.md)；版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 目录
@@ -91,5 +93,6 @@ GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/fleet-daemon
 | v0.2.0 | 百台运维：派发预览与整批停止、急停、纳管限流、`env_deny`、事件保留期清理、热备份 |
 | v0.3.0 | 异构与可观测：Codex 适配器、被动观测本机 Claude 会话、回合后 Git 摘要 |
 | v0.4.0 | 离线审批与部署：两段式审批（超时挂起、批准后自动续跑）、`fleet-daemon install`、Hub 部署模板、带版本号的交叉编译 |
+| v0.5.0 | 开箱交付：控制台账号密码登录、Hub 内置 HTTPS（可自签）、观测会话同步完整对话内容、Windows Hub 一键安装 |
 
-后续（V0.5+）：终端接管、Worktree 并行、灰度自更新、Tauri 桌面端。
+后续（V0.6+）：终端接管、Worktree 并行、灰度自更新、Tauri 桌面端。

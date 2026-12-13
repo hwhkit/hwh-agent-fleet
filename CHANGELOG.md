@@ -2,6 +2,20 @@
 
 版本按 `vX.Y.0-dev` → `vX.Y.0-test` → `vX.Y.0` 三段发版，规则见 [docs/README.md §二](docs/README.md)。
 
+## v0.5.0 — 开箱交付
+
+### 新增
+- **控制台账号密码登录**：`fleet-hub user -name <账号>` 新建账号或重置密码（也可用 `FLEET_ADMIN_USER` / `FLEET_ADMIN_PASSWORD` 在启动时创建）。`POST /v1/api/login` 换取 7 天有效的登录令牌，`/v1/api/logout` 吊销，改密码会让该账号全部下线；登录按来源 IP 限流。原有操作员令牌仍可用于脚本，登录页可切换。
+- **Hub 内置 HTTPS**：`-tls-listen :443`，可指定证书，或按 `-tls-hosts` 自动生成自签证书，适合没有域名的公网主机。`-log FILE` 写日志文件。
+- **观测会话的完整对话**：节点开启观测后，会把本机 Claude 会话的对话内容（用户输入、助手回复、工具调用）按字节偏移增量同步到 Hub，控制台点开观测会话即可阅读，只读。默认看板同时显示最近 24 小时活跃的本机会话；「来源」新增「托管任务」筛选。扫描间隔改为 15 秒。
+- **Windows Hub 一键安装**：`deploy/windows/install-hub.ps1` 注册开机计划任务（SYSTEM）、开放防火墙端口、收紧数据目录权限并创建账号。
+
+### 变更
+- Windows 上的 `fleet-daemon install` 改用 `schtasks /XML` 注册任务，登录触发器使用当前用户 SID，不再依赖 PowerShell ScheduledTasks（WMI）；失败自动重试。
+- 通过回环地址纳管的节点继续使用回环地址连接 Hub，而不是 Hub 的公网地址。
+- 观测会话的更新时间改为原生会话的最后活动时间；没有标题时用第一条用户输入。
+- JSON 响应声明 `charset=utf-8`；控制台隐藏已吊销的节点。
+
 ## v0.4.0 — 离线审批与部署运维
 
 ### 新增
