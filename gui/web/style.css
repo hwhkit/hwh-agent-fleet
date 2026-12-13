@@ -341,3 +341,28 @@ td .mono { color: var(--text-3); }
 
 .back-btn { display: none; }
 @media (max-width: 760px) { .back-btn { display: inline-flex; } .convo-head { padding: 12px 14px; } .stream, .dock { padding-left: 14px; padding-right: 14px; } }
+
+/* machine switcher (V0.6): the sidebar is scoped to one machine or all */
+.machine-switch-wrap { position: relative; }
+.machine-switch { width: 100%; justify-content: flex-start; gap: 8px; background: transparent; padding: 6px 8px; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; }
+.machine-switch:hover { background: var(--fill); }
+.machine-switch .ms-name { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.machine-switch svg.i:last-child { color: var(--text-3); width: 14px; height: 14px; }
+.machine-switch .sd { flex: none; }
+.popover { position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 40; padding: 6px; display: grid; gap: 4px;
+  background: var(--surface); border-radius: var(--r); box-shadow: var(--shadow-lg), 0 0 0 0.5px var(--sep);
+  max-height: min(420px, 60vh); grid-template-rows: auto minmax(0, 1fr); transform-origin: top center; animation: pop-in 160ms var(--ease); }
+@keyframes pop-in { from { opacity: 0; transform: scale(0.97) translateY(-4px); } }
+.popover input { background: var(--fill); border-color: transparent; padding: 6px 10px; }
+#machine-opts { overflow-y: auto; display: grid; gap: 1px; align-content: start; }
+.mopt { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: 8px; align-items: center; justify-items: start; text-align: left;
+  background: transparent; padding: 6px 8px; border-radius: 7px; font-weight: 500; }
+.mopt:hover { background: var(--fill); }
+.mopt.on { background: var(--accent-fill); }
+.mopt .sd { justify-self: center; }
+.mopt .mn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.mopt svg.i { color: var(--accent); justify-self: end; }
+.mopt .msub { grid-column: 2 / 4; font-size: 11.5px; color: var(--text-2); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.lede a { color: var(--accent-text); text-decoration: none; }
+.lede a:hover { text-decoration: underline; }
+[hidden] { display: none !important; }

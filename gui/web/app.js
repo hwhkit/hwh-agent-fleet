@@ -17,6 +17,7 @@ const S = {
   cursor: 0, hubId: "", ws: null, wsRetry: 0,
   filter: { status: "all", origin: "", node: "", agent: "", project: "", goal: "", mgrp: "", q: "" },
   view: "empty", // empty | session | new
+  machine: localStorage.getItem("fleet.machine") || "", // "" = all machines
   selected: null,
 };
 
@@ -37,6 +38,8 @@ const ICONS = {
   sidebar: "M4 5h16v14H4zM15 5v14",
   back: "M15 6l-6 6 6 6",
   batch: "M4 7h16M4 12h16M4 17h10",
+  chevron: "M7 10l5 5 5-5",
+  check: "M5 12.5l4.5 4.5L19 7",
 };
 const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
 
@@ -260,7 +263,7 @@ function matches(s) {
   if (f.status === "completed" && attention(s.state) !== "completed") return false;
   if (f.goal && s.goal_group_id !== f.goal) return false;
   if (f.mgrp && !(S.mgroups.get(f.mgrp)?.node_ids || []).includes(s.node_id)) return false;
-  if (f.node && s.node_id !== f.node) return false;
+  if (S.machine && s.node_id !== S.machine) return false;
   if (f.agent && s.agent_kind !== f.agent) return false;
   if (f.project && s.project_id !== f.project) return false;
   if (f.q) {
@@ -272,7 +275,8 @@ function matches(s) {
   // transcripts does not flood the list.
   if (f.origin === "observed") return isObserved(s);
   if (f.origin === "managed") return !isObserved(s);
-  return !isObserved(s) || Date.now() - new Date(s.updated_at) < RECENT_OBSERVED_MS || !!f.q;
+  // With one machine chosen, all of its sessions are shown.
+  return !isObserved(s) || !!S.machine || Date.now() - new Date(s.updated_at) < RECENT_OBSERVED_MS || !!f.q;
 }
 
 const visible = () => [...S.sessions.values()].filter((s) => !(s.state === "stopped" && !s.unread) || s.id === S.selected);
@@ -288,16 +292,14 @@ function agentKinds() {
 let filtersKey = "";
 function renderFilters() {
   const f = S.filter;
-  const liveNodes = [...S.nodes.values()].filter((n) => n.admin_state !== "revoked");
   const selects = [
     ["origin", "全部来源", [["managed", "托管任务"], ["observed", "本机观测"]]],
-    ["node", "全部节点", liveNodes.map((n) => [n.id, n.name])],
     ["agent", "全部智能体", agentKinds().map((a) => [a, agentName(a)])],
     ["project", "全部项目", [...S.projects.values()].map((p) => [p.id, p.name])],
     ["goal", "全部目标组", [...S.goals.values()].map((g) => [g.id, g.name])],
-    ["mgrp", "全部机器组", [...S.mgroups.values()].map((g) => [g.id, g.name])],
+    ["mgrp", "全部机器组", S.machine ? [] : [...S.mgroups.values()].map((g) => [g.id, g.name])],
   ].filter(([, , opts]) => opts.length);
-  const key = JSON.stringify([f, selects]);
+  const key = JSON.stringify([f, selects, S.machine]);
   if (key === filtersKey) return;
   filtersKey = key;
   const any = selects.some(([k]) => f[k]);
@@ -307,6 +309,51 @@ function renderFilters() {
     ${selects.map(([k, all, opts]) => `<select data-filter="${k}" class="${f[k] ? "on" : ""}" aria-label="${all}">
       <option value="">${all}</option>${opts.map(([v, l]) => `<option value="${esc(v)}" ${f[k] === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`).join("")}
     ${any ? `<button class="clear" data-action="clear-filter">清除</button>` : ""}`;
+}
+
+// ---------------------------------------------------------------- machines
+// The sidebar is scoped to one machine or to all of them. The choice is
+// remembered on this device; a machine that disappears resets it.
+const liveMachines = () => [...S.nodes.values()].filter((n) => n.admin_state !== "revoked")
+  .sort((a, b) => (a.presence === "online" ? 0 : 1) - (b.presence === "online" ? 0 : 1) || a.name.localeCompare(b.name));
+const machineAgents = (n) => (n?.agents || []).map((a) => agentName(a.kind)).join("、");
+
+function setMachine(id) {
+  S.machine = id || "";
+  localStorage.setItem("fleet.machine", S.machine);
+  closeMachinePicker();
+  if (S.view === "new") openNewTask(); else render();
+}
+
+function renderMachineSwitch() {
+  if (S.machine && !S.nodes.get(S.machine) && S.nodes.size) { S.machine = ""; localStorage.removeItem("fleet.machine"); }
+  const n = S.nodes.get(S.machine);
+  $("#machine-btn").innerHTML = n
+    ? `<span class="sd ${n.presence === "online" ? "completed" : ""}"></span><span class="ms-name">${esc(n.name)}</span>${icon("chevron")}`
+    : `${icon("node")}<span class="ms-name">全部机器</span>${icon("chevron")}`;
+  $("#machine-btn").title = n ? `${n.name} · ${n.presence === "online" ? "在线" : "离线"}${machineAgents(n) ? " · " + machineAgents(n) : ""}` : "显示所有机器上的对话";
+}
+
+function openMachinePicker() {
+  const pop = $("#machine-pop");
+  pop.classList.remove("hidden");
+  $("#machine-btn").setAttribute("aria-expanded", "true");
+  pop.innerHTML = `<input id="machine-q" type="search" placeholder="搜索机器" autocomplete="off" spellcheck="false"><div id="machine-opts" role="listbox"></div>`;
+  renderMachineOptions("");
+  $("#machine-q").focus();
+}
+function closeMachinePicker() {
+  $("#machine-pop")?.classList.add("hidden");
+  $("#machine-btn")?.setAttribute("aria-expanded", "false");
+}
+function renderMachineOptions(q) {
+  const opt = (id, dot, name, sub) => `<button class="mopt ${S.machine === id ? "on" : ""}" role="option" aria-selected="${S.machine === id}" data-pick="${esc(id)}">
+      ${dot}<span class="mn">${esc(name)}</span>${S.machine === id ? icon("check") : ""}${sub ? `<span class="msub">${esc(sub)}</span>` : ""}</button>`;
+  const list = liveMachines().filter((n) => !q || `${n.name} ${n.hostname || ""}`.toLowerCase().includes(q));
+  $("#machine-opts").innerHTML = (q ? "" : opt("", icon("node"), "全部机器", "显示所有机器上的对话"))
+    + list.map((n) => opt(n.id, `<span class="sd ${n.presence === "online" ? "completed" : ""}"></span>`, n.name,
+      [n.presence === "online" ? "在线" : "离线", n.admin_state === "cordoned" ? "已隔离" : "", machineAgents(n)].filter(Boolean).join(" · "))).join("")
+    || `<div class="list-empty">没有匹配的机器</div>`;
 }
 
 // ---------------------------------------------------------------- list
@@ -341,6 +388,7 @@ function renderList() {
 
 // ---------------------------------------------------------------- main
 function render() {
+  renderMachineSwitch();
   renderFilters();
   renderList();
   renderRail();
@@ -352,6 +400,16 @@ function render() {
 }
 
 function renderEmpty() {
+  const m = S.nodes.get(S.machine);
+  if (m) {
+    $("#main").innerHTML = `<div class="empty">
+      <h2>${esc(m.name)}</h2>
+      <p>${m.presence === "online" ? "在线" : "离线，新会话会排队，机器上线后执行"}${machineAgents(m) ? ` · ${esc(machineAgents(m))}` : " · 未检测到智能体"}</p>
+      <div class="buttons"><button class="primary" data-action="new" ${m.admin_state === "active" ? "" : "disabled"}>${icon("plus")}在这台机器上新建会话</button></div>
+      ${m.admin_state === "cordoned" ? `<p class="muted">这台机器已隔离，不接收新会话。</p>` : ""}
+    </div>`;
+    return;
+  }
   const online = [...S.nodes.values()].filter((n) => n.presence === "online").length;
   $("#main").innerHTML = `<div class="empty">
     <h2>${S.nodes.size ? "选择一个对话" : "欢迎使用 agent-fleet"}</h2>
@@ -616,10 +674,21 @@ function renderRail() {
     if (batch > 1) {
       html += `<section><h3>同批任务</h3><div class="features"><button class="feature danger" data-action="stop-dispatch" data-id="${esc(s.dispatch_id)}">${icon("batch")}停止整批（${batch} 个会话）</button></div></section>`;
     }
+  } else if (S.nodes.get(S.machine)) {
+    const n = S.nodes.get(S.machine);
+    const rows = [
+      ["状态", `${n.presence === "online" ? "在线" : "离线"} · ${{ active: "正常", cordoned: "已隔离" }[n.admin_state] || n.admin_state}`],
+      ["系统", `${n.os}/${n.arch}`],
+      ["智能体", (n.agents || []).map((a) => `${agentName(a.kind)} ${a.version || ""}`.trim()).join("、") || "未检测到"],
+      ["Daemon", n.daemon_version, true],
+      n.last_seen_at && ["最近在线", new Date(n.last_seen_at).toLocaleString()],
+    ].filter(Boolean);
+    html += `<section><h3>这台机器</h3><div class="card"><dl class="kv">${rows.map(([k, v, mono]) =>
+      `<dt>${k}</dt><dd class="${mono ? "mono" : ""}">${esc(v)}</dd>`).join("")}</dl></div></section>`;
   } else {
     const online = [...S.nodes.values()].filter((n) => n.presence === "online" && n.admin_state !== "revoked");
     html += `<section><h3>在线机器</h3>${online.length
-      ? `<div class="machines">${online.map((n) => `<button class="machine feature" data-machine="${n.id}" title="只看这台机器的对话">
+      ? `<div class="machines">${online.map((n) => `<button class="machine feature" data-pick="${n.id}" title="切换到这台机器">
           <span class="sd"></span><span>${esc(n.name)}</span><span class="a">${esc((n.agents || []).map((a) => agentName(a.kind)).join("、") || "未检测到智能体")}</span></button>`).join("")}</div>`
       : `<p class="rail-note">暂无在线机器</p>`}</section>`;
   }
@@ -627,7 +696,8 @@ function renderRail() {
 }
 
 // ---------------------------------------------------------------- new task
-function openNewTask() {
+function openNewTask(multi = false) {
+  if (S.machine && !multi && S.nodes.get(S.machine)) return openMachineTask(S.nodes.get(S.machine));
   S.view = "new";
   S.selected = null;
   const agents = new Set(["claude_code", "codex", ...agentKinds()]);
@@ -693,6 +763,92 @@ function openNewTask() {
       if (r.sessions[0]) openSession(r.sessions[0].id); else closeSession();
     } catch (e) {
       $("#dispatch-msg").textContent = e.message;
+      $("#dispatch-submit").disabled = false;
+    }
+  });
+}
+
+// openMachineTask starts a session on one chosen machine (V0.6). The
+// working directory is a project already checked out there, a directory an
+// earlier session on that machine used, or a path typed in; the last two are
+// registered as a project on submit. Only agents detected on the machine
+// are offered.
+const normPath = (p) => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+const baseName = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "project";
+
+function openMachineTask(n) {
+  S.view = "new";
+  S.selected = null;
+  const known = [];
+  for (const p of S.projects.values()) for (const l of p.locations || []) if (l.node_id === n.id) known.push([p, l.path]);
+  const knownPaths = new Set(known.map(([, path]) => normPath(path)));
+  const seen = new Map();
+  for (const s of [...S.sessions.values()].sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at))) {
+    if (s.node_id !== n.id || !s.workdir || knownPaths.has(normPath(s.workdir)) || seen.has(normPath(s.workdir))) continue;
+    seen.set(normPath(s.workdir), s.workdir);
+  }
+  const agents = (n.agents || []).map((a) => a.kind);
+  const blocked = n.admin_state !== "active" ? "这台机器已隔离，不接收新会话。" : !agents.length ? "这台机器上没有检测到可用的智能体（需要先在机器上安装并登录 Claude Code 或 Codex）。" : "";
+  $("#main").innerHTML = `<div class="newtask"><form class="newtask-inner" id="machine-form">
+    <h2>新会话</h2>
+    <p class="lede"><span class="sd ${n.presence === "online" ? "completed" : ""}" style="display:inline-block;vertical-align:1px"></span>
+      ${esc(n.name)} · ${n.presence === "online" ? "在线，立即开始" : "离线，上线后自动开始"}
+      · <a href="#" data-action="multi-task">改为多台机器派发</a></p>
+    <div class="composer"><textarea name="instruction" required placeholder="要在这台机器上做什么？"></textarea></div>
+    <div class="opts">
+      <label class="field">工作目录<select name="dir" required>
+        ${known.map(([p, path]) => `<option value="p:${esc(p.id)}" ${S.filter.project === p.id ? "selected" : ""}>${esc(p.name)} — ${esc(path)}</option>`).join("")}
+        ${seen.size ? `<optgroup label="这台机器上用过的目录（选中后登记为项目）">${[...seen.values()].map((d) => `<option value="d:${esc(d)}">${esc(d)}</option>`).join("")}</optgroup>` : ""}
+        <option value="new" ${known.length || seen.size ? "" : "selected"}>输入新目录…</option></select></label>
+      <label class="field">智能体<select name="agent" ${agents.length ? "" : "disabled"}>${agents.map((a) =>
+        `<option value="${esc(a)}" ${S.filter.agent === a ? "selected" : ""}>${esc(agentName(a))}</option>`).join("") || `<option>未检测到</option>`}</select></label>
+    </div>
+    <div class="opts" id="newdir" ${known.length || seen.size ? "hidden" : ""}>
+      <label class="field">目录（这台机器上的绝对路径）<input name="path" placeholder="${n.os === "windows" ? "C:\\src\\app" : "/home/me/src/app"}" spellcheck="false"></label>
+      <label class="field">项目名称（可选，默认取目录名）<input name="pname"></label>
+    </div>
+    <div class="opts">
+      <label class="field">自治档位<select name="autonomy"><option value="">继承（会话 › 目标组 › 项目 › 默认）</option>
+        <option value="full_auto">全自动直跑</option><option value="gated">关键节点暂停审批</option></select></label>
+      <label class="field">目标组<select name="goal"><option value="">不归入目标组</option>${[...S.goals.values()].map((g) =>
+        `<option value="${g.id}" ${S.filter.goal === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></label>
+    </div>
+    <div class="form-foot"><p id="dispatch-msg" class="error">${esc(blocked)}</p>
+      <button type="button" class="quiet" data-action="close">取消</button>
+      <button class="primary" id="dispatch-submit" ${blocked ? "disabled" : ""}>开始</button></div>
+  </form></div>`;
+  render();
+  const form = $("#machine-form");
+  form.querySelector("textarea").focus();
+  form.elements.dir.addEventListener("change", () => { $("#newdir").hidden = form.elements.dir.value !== "new"; });
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (S.emergency?.engaged) { $("#dispatch-msg").textContent = "急停已启用，解除后才能派发。"; return; }
+    const f = new FormData(form);
+    const msg = $("#dispatch-msg");
+    msg.textContent = "";
+    $("#dispatch-submit").disabled = true;
+    try {
+      let projectId = "";
+      const dir = f.get("dir");
+      if (dir.startsWith("p:")) projectId = dir.slice(2);
+      else {
+        const path = (dir === "new" ? f.get("path") : dir.slice(2)).trim();
+        if (!path) throw new Error("请填写这台机器上的目录");
+        const existing = [...S.projects.values()].find((p) => (p.locations || []).some((l) => l.node_id === n.id && normPath(l.path) === normPath(path)));
+        projectId = existing?.id || (await api("POST", "/v1/api/projects", {
+          name: (dir === "new" && f.get("pname").trim()) || baseName(path), locations: [{ node_id: n.id, path }],
+        }, { "Idempotency-Key": uuid() })).id;
+      }
+      const r = await api("POST", "/v1/api/dispatches", {
+        instruction: f.get("instruction"), autonomy: f.get("autonomy") || undefined, goal_group_id: f.get("goal") || undefined,
+        target: { agent_kind: f.get("agent"), project_id: projectId, node_ids: [n.id] },
+      }, { "Idempotency-Key": uuid() });
+      if (!r.sessions.length) throw new Error(r.skipped?.[0]?.reason ? `这台机器不能执行：${r.skipped[0].reason}` : "没有创建会话");
+      toast(n.presence === "online" ? "会话已开始" : "已排队，机器上线后开始");
+      openSession(r.sessions[0].id);
+    } catch (e) {
+      msg.textContent = e.message;
       $("#dispatch-submit").disabled = false;
     }
   });
@@ -856,18 +1012,20 @@ async function nodeAdmin(id, to) {
 
 // ---------------------------------------------------------------- events
 document.addEventListener("click", (ev) => {
-  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-machine]");
+  if (!ev.target.closest("#machine-pop, #machine-btn")) closeMachinePicker();
+  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick]");
   if (!t) return;
+  if (t.dataset.pick !== undefined) return setMachine(t.dataset.pick);
   if (t.dataset.status) { S.filter.status = t.dataset.status; return render(); }
   if (t.dataset.session) return openSession(t.dataset.session);
   if (t.dataset.tab) return openAdmin(t.dataset.tab);
   if (t.dataset.admin) return openAdmin(t.dataset.admin);
-  if (t.dataset.machine) { S.filter.node = S.filter.node === t.dataset.machine ? "" : t.dataset.machine; return render(); }
   switch (t.dataset.action) {
     case "clear-filter":
       Object.assign(S.filter, { origin: "", node: "", agent: "", project: "", goal: "", mgrp: "" });
       return render();
     case "new": return openNewTask();
+    case "multi-task": ev.preventDefault(); return openNewTask(true);
     case "close": return closeSession();
     case "interrupt": case "stop": case "resume": return sessionAction(t.dataset.action);
     case "send": return sendFollowUp();
@@ -888,6 +1046,7 @@ document.addEventListener("submit", (ev) => {
 });
 document.addEventListener("input", (ev) => {
   if (ev.target.id === "search") { S.filter.q = ev.target.value.trim().toLowerCase(); renderList(); }
+  if (ev.target.id === "machine-q") renderMachineOptions(ev.target.value.trim().toLowerCase());
   if (ev.target.matches(".composer textarea")) { // grow with the text, up to the CSS max-height
     ev.target.style.height = "auto";
     ev.target.style.height = ev.target.scrollHeight + "px";
@@ -896,13 +1055,16 @@ document.addEventListener("input", (ev) => {
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
     if (ev.target.id === "followup") { ev.preventDefault(); sendFollowUp(); }
-    else if (ev.target.closest("#dispatch-form")) { ev.preventDefault(); $("#dispatch-form").requestSubmit(); }
+    else if (ev.target.closest("#dispatch-form, #machine-form")) { ev.preventDefault(); ev.target.closest("form").requestSubmit(); }
   }
   if (ev.key === "k" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("#search").focus(); }
+  if (ev.key === "Escape" && !$("#machine-pop").classList.contains("hidden")) { closeMachinePicker(); $("#machine-btn").focus(); return; }
+  if (ev.key === "Enter" && ev.target.id === "machine-q") { ev.preventDefault(); $("#machine-opts .mopt")?.click(); return; }
   if (ev.key === "Escape" && !document.querySelector("dialog[open]") && S.view !== "empty" && !ev.target.closest("input,textarea")) closeSession();
 });
 $("#btn-new").innerHTML = `${icon("plus")}新任务`;
-$("#btn-new").onclick = openNewTask;
+$("#btn-new").onclick = () => openNewTask();
+$("#machine-btn").onclick = () => $("#machine-pop").classList.contains("hidden") ? openMachinePicker() : closeMachinePicker();
 $("#search").parentElement.querySelector(".search-icon").innerHTML = icon("search");
 $("#btn-rail").innerHTML = icon("sidebar");
 $("#btn-rail").onclick = () => {
