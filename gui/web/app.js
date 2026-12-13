@@ -39,6 +39,7 @@ const ICONS = {
   back: "M15 6l-6 6 6 6",
   batch: "M4 7h16M4 12h16M4 17h10",
   chevron: "M7 10l5 5 5-5",
+  bell: "M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0",
   tools: "M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17v3h3l5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.8-.8-.8-2.8z",
   check: "M5 12.5l4.5 4.5L19 7",
 };
@@ -349,12 +350,160 @@ function closeMachinePicker() {
 }
 function renderMachineOptions(q) {
   const opt = (id, dot, name, sub) => `<button class="mopt ${S.machine === id ? "on" : ""}" role="option" aria-selected="${S.machine === id}" data-pick="${esc(id)}">
-      ${dot}<span class="mn">${esc(name)}</span>${S.machine === id ? icon("check") : ""}${sub ? `<span class="msub">${esc(sub)}</span>` : ""}</button>`;
-  const list = liveMachines().filter((n) => !q || `${n.name} ${n.hostname || ""}`.toLowerCase().includes(q));
-  $("#machine-opts").innerHTML = (q ? "" : opt("", icon("node"), "全部机器", "显示所有机器上的对话"))
-    + list.map((n) => opt(n.id, `<span class="sd ${n.presence === "online" ? "completed" : ""}"></span>`, n.name,
-      [n.presence === "online" ? "在线" : "离线", n.admin_state === "cordoned" ? "已隔离" : "", machineAgents(n)].filter(Boolean).join(" · "))).join("")
+      ${dot}<span class="mn">${esc(name)}</span>${S.machine === id ? icon("check") : "<span></span>"}${sub ? `<span class="msub">${esc(sub)}</span>` : ""}</button>`;
+  const hay = (n) => `${n.name} ${n.hostname || ""} ${Object.entries(n.labels || {}).map(([k, v]) => `${k} ${v}`).join(" ")} ${groupNames(n).join(" ")} ${machineAgents(n)}`.toLowerCase();
+  const list = liveMachines().filter((n) => !q || hay(n).includes(q));
+  const running = (n) => [...S.sessions.values()].filter((s) => s.node_id === n.id && isActive(s)).length;
+  // Grouped by what the operator is usually looking for: busy, idle, away.
+  const sections = [["忙碌", "busy"], ["空闲", "idle"], ["离线", "offline"], ["已隔离", "cordoned"]].map(([label, st]) => [label,
+    list.filter((n) => machineStatus(n) === st).map((n) => opt(n.id, `<span class="sd ${STATUS_DOT[st]}"></span>`, n.name,
+      [running(n) ? `${running(n)} 个任务` : "", machineAgents(n), groupNames(n).join("、")].filter(Boolean).join(" · ")))]);
+  $("#machine-opts").innerHTML = (q ? "" : opt("", icon("node"), "全部机器", `${list.length} 台`))
+    + sections.filter(([, items]) => items.length).map(([label, items]) => `<div class="ptitle">${label}</div>${items.join("")}`).join("")
     || `<div class="list-empty">没有匹配的机器</div>`;
+  $("#machine-opts .mopt")?.classList.add("kb");
+}
+
+// ---------------------------------------------------------------- fleet
+// With dozens of machines the first questions are "where am I needed?" and
+// "what is everything doing?" (V0.7). The overview answers the second with
+// one card per machine; the attention view answers the first across the
+// whole fleet, with the actions right there.
+
+// A session needs the operator when it waits for an approval or input, or
+// when it failed or was lost and nobody has looked at it yet.
+const needsMe = (s) => !isObserved(s) && (attention(s.state) === "waiting" || (attention(s.state) === "error" && s.unread));
+const isActive = (s) => !isObserved(s) && ["running", "waiting"].includes(attention(s.state));
+const groupNames = (n) => [...S.mgroups.values()].filter((g) => (g.node_ids || []).includes(n.id)).map((g) => g.name);
+
+function machineStatus(n) {
+  if (n.admin_state === "cordoned") return "cordoned";
+  if (n.presence !== "online") return "offline";
+  return [...S.sessions.values()].some((s) => s.node_id === n.id && isActive(s)) ? "busy" : "idle";
+}
+const STATUS_LABEL = { busy: "忙碌", idle: "空闲", offline: "离线", cordoned: "已隔离" };
+const STATUS_DOT = { busy: "running", idle: "completed", offline: "", cordoned: "waiting" };
+
+function lastActivity(n) {
+  let t = n.last_seen_at ? new Date(n.last_seen_at) : null;
+  for (const s of S.sessions.values()) if (s.node_id === n.id && (!t || new Date(s.updated_at) > t)) t = new Date(s.updated_at);
+  return t;
+}
+
+S.fleet = { status: "all", q: "" };
+
+function renderFleet() {
+  if (!$("#fleet-page")) {
+    $("#main").innerHTML = `<div class="page" id="fleet-page">
+      <header class="page-head"><div class="ph-title"><h1>总览</h1><p class="sub" id="fleet-sub"></p></div>
+        <div class="segmented" role="tablist" id="fleet-seg">${[["all", "全部"], ["busy", "忙碌"], ["idle", "空闲"], ["offline", "离线"]].map(([k, l]) =>
+          `<button role="tab" data-fleet-status="${k}" class="${S.fleet.status === k ? "on" : ""}">${l}</button>`).join("")}</div>
+        <label class="search page-search"><span class="search-icon">${icon("search")}</span><input id="fleet-q" type="search" placeholder="搜索机器、标签、机器组" value="${esc(S.fleet.q)}"></label>
+      </header>
+      <div class="stats" id="fleet-stats"></div>
+      <div id="fleet-grid"></div>
+    </div>`;
+  }
+  const machines = liveMachines();
+  const sessions = [...S.sessions.values()];
+  const online = machines.filter((n) => n.presence === "online").length;
+  const busy = machines.filter((n) => machineStatus(n) === "busy").length;
+  const running = sessions.filter(isActive).length;
+  const needs = sessions.filter(needsMe).length;
+  const startOfDay = new Date(); startOfDay.setHours(0, 0, 0, 0);
+  const doneToday = sessions.filter((s) => !isObserved(s) && attention(s.state) === "completed" && new Date(s.updated_at) >= startOfDay).length;
+  $("#fleet-sub").textContent = `${machines.length} 台机器 · ${S.projects.size} 个项目 · ${S.goals.size} 个目标组`;
+  $("#fleet-stats").innerHTML = [
+    ["在线", `${online}<small>/${machines.length}</small>`, "", "all"],
+    ["忙碌", busy, "busy", "busy"],
+    ["运行中的任务", running, "running", ""],
+    ["需要处理", needs, needs ? "waiting" : "", "attention"],
+    ["今天完成", doneToday, "completed", ""],
+  ].map(([label, value, tone, target]) => `<button class="stat ${tone}" ${target === "attention" ? `data-view="attention"` : target ? `data-fleet-status="${target}"` : "disabled"}>
+      <span class="v">${value}</span><span class="l">${label}</span></button>`).join("");
+  const q = S.fleet.q.toLowerCase();
+  const shown = machines.filter((n) => {
+    const st = machineStatus(n);
+    if (S.fleet.status !== "all" && !(S.fleet.status === st || (S.fleet.status === "offline" && st === "cordoned"))) return false;
+    if (!q) return true;
+    return `${n.name} ${n.hostname} ${n.os} ${Object.entries(n.labels || {}).map(([k, v]) => `${k}=${v} ${v}`).join(" ")} ${groupNames(n).join(" ")} ${machineAgents(n)}`.toLowerCase().includes(q);
+  });
+  const card = (n) => {
+    const st = machineStatus(n);
+    const active = sessions.filter((s) => s.node_id === n.id && isActive(s)).sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
+    const waiting = active.filter((s) => attention(s.state) === "waiting").length;
+    const r = n.resources;
+    const meta = [`${n.os}/${n.arch}`, machineAgents(n) || "未检测到智能体", r?.cpus ? `负载 ${r.load1?.toFixed(1) ?? "?"}/${r.cpus}` : ""].filter(Boolean);
+    const labels = Object.entries(n.labels || {}).map(([k, v]) => `<span class="tag">${esc(v ? `${k}:${v}` : k)}</span>`).join("");
+    const last = lastActivity(n);
+    return `<div class="mcard st-${st}" data-machine-card="${n.id}" tabindex="0" title="切换到这台机器">
+      <div class="mc-head"><span class="sd ${STATUS_DOT[st]}"></span><b>${esc(n.name)}</b>
+        <span class="mc-state">${STATUS_LABEL[st]}${active.length ? ` · ${active.length} 个任务` : ""}${waiting ? ` · <em>${waiting} 个等你</em>` : ""}</span></div>
+      <div class="mc-meta">${esc(meta.join(" · "))}</div>
+      ${labels || groupNames(n).length ? `<div class="mc-tags">${groupNames(n).map((g) => `<span class="tag grp">${esc(g)}</span>`).join("")}${labels}</div>` : ""}
+      ${active.length ? `<ul class="mc-sessions">${active.slice(0, 3).map((s) => `<li data-session="${s.id}"><span class="sd ${attention(s.state)}"></span><span>${esc(s.title || "(无标题)")}</span></li>`).join("")}
+        ${active.length > 3 ? `<li class="more">还有 ${active.length - 3} 个…</li>` : ""}</ul>` : ""}
+      <div class="mc-foot"><span>${last ? `${esc(ago(last))}${ago(last) === "刚刚" ? "" : "前"}活动` : "从未活动"}</span>
+        ${n.admin_state === "active" ? `<button class="quiet" data-new-on="${n.id}">${icon("plus")}新任务</button>` : ""}</div>
+    </div>`;
+  };
+  // With machine groups, machines are shown per group (one may be in several).
+  let html = "";
+  if (S.mgroups.size) {
+    const seen = new Set();
+    for (const g of [...S.mgroups.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+      const members = shown.filter((n) => (g.node_ids || []).includes(n.id));
+      members.forEach((n) => seen.add(n.id));
+      if (members.length) html += `<section class="mgroup"><h3>${esc(g.name)}</h3><div class="mgrid">${members.map(card).join("")}</div></section>`;
+    }
+    const rest = shown.filter((n) => !seen.has(n.id));
+    if (rest.length) html += `<section class="mgroup"><h3>未分组</h3><div class="mgrid">${rest.map(card).join("")}</div></section>`;
+  } else {
+    html = `<div class="mgrid">${shown.map(card).join("")}</div>`;
+  }
+  $("#fleet-grid").innerHTML = html || `<div class="list-empty">${machines.length ? "没有符合条件的机器" : "还没有纳管机器：右侧「纳管新机器」生成令牌"}</div>`;
+  document.querySelectorAll("#fleet-seg button").forEach((b) => b.classList.toggle("on", b.dataset.fleetStatus === S.fleet.status));
+}
+
+// ---- attention: everything waiting for the operator, across machines
+function renderAttention() {
+  const scoped = (s) => !S.machine || s.node_id === S.machine;
+  const approvals = [...S.approvals.values()].filter((a) => { const s = S.sessions.get(a.session_id); return s && scoped(s); })
+    .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+  const withApproval = new Set(approvals.map((a) => a.session_id));
+  const sessions = [...S.sessions.values()].filter((s) => scoped(s) && needsMe(s) && !withApproval.has(s.id))
+    .sort((a, b) => new Date(a.updated_at) - new Date(b.updated_at));
+  const where = (s) => [nodeName(s.node_id), agentName(s.agent_kind), s.project_id ? projectName(s.project_id) : ""].filter(Boolean).join(" · ");
+  const head = (s, pill) => `<div class="att-head"><span class="pill ${attention(s.state)}">${pill}</span>
+      <button class="link" data-session="${s.id}">${esc(s.title || "(无标题)")}</button><span class="att-when">${esc(ago(s.updated_at))}</span></div>
+      <div class="att-where">${esc(where(s))}</div>`;
+  const groups = [
+    ["待审批", approvals.map((a) => { const s = S.sessions.get(a.session_id); return `<div class="att-item">
+      ${head(s, "待审批")}
+      <div class="att-body"><b class="mono">${esc(a.tool)}</b> 请求执行：${esc(a.summary)}${a.detail ? `<div class="mono att-detail">${esc(a.detail)}</div>` : ""}</div>
+      <div class="att-actions"><button class="danger" data-action="deny" data-id="${a.id}">拒绝</button><button class="primary" data-action="approve" data-id="${a.id}">批准</button></div></div>`; })],
+    ["等待输入", sessions.filter((s) => s.state === "awaiting_input").map((s) => `<div class="att-item">${head(s, "待输入")}
+      ${s.summary ? `<div class="att-body">${esc(s.summary)}</div>` : ""}<div class="att-actions"><button class="primary" data-session="${s.id}">去回复</button></div></div>`)],
+    ["失败与中断", sessions.filter((s) => attention(s.state) === "error").map((s) => `<div class="att-item">${head(s, STATE_LABEL[s.state])}
+      ${s.summary ? `<div class="att-body">${esc(s.summary)}</div>` : ""}
+      <div class="att-actions"><button class="quiet" data-ack="${s.id}" title="标记为已处理，从这里移除">知道了</button>
+        ${s.state === "lost" ? `<button data-resume="${s.id}">${icon("play")}恢复</button>` : ""}
+        <button data-session="${s.id}">查看</button></div></div>`)],
+  ].filter(([, items]) => items.length);
+  const m = S.nodes.get(S.machine);
+  $("#main").innerHTML = `<div class="page"><header class="page-head"><div class="ph-title"><h1>需要处理</h1>
+      <p class="sub">${m ? `仅 ${esc(m.name)} · ` : "全部机器 · "}待审批、等待输入、失败与中断的任务都在这里，可以直接处理</p></div></header>
+    ${groups.map(([label, items]) => `<section class="att-group"><h3>${label}</h3>${items.join("")}</section>`).join("")
+      || `<div class="empty-state"><h2>都处理完了</h2><p class="muted">没有等你的任务。</p></div>`}</div>`;
+}
+
+const hasAttention = () => S.approvals.size > 0 || [...S.sessions.values()].some(needsMe);
+
+function setView(v) {
+  S.view = v;
+  S.selected = null;
+  if (v === "fleet") $("#main").innerHTML = "";
+  render();
 }
 
 // ---------------------------------------------------------------- list
@@ -365,7 +514,7 @@ function renderList() {
   const groups = [["需要处理", []], ["进行中", []], ["今天", []], ["更早", []]];
   for (const s of list) {
     const a = attention(s.state);
-    if (a === "waiting" || a === "error") groups[0][1].push(s);
+    if (needsMe(s)) groups[0][1].push(s);
     else if (a === "running" && !isObserved(s)) groups[1][1].push(s);
     else if (new Date(s.updated_at) >= startOfDay) groups[2][1].push(s);
     else groups[3][1].push(s);
@@ -396,6 +545,10 @@ function render() {
   renderEmergency();
   if (S.view === "session") { renderConvoHead(); renderDock(); }
   if (S.view === "empty") renderEmpty();
+  if (S.view === "fleet") renderFleet();
+  if (S.view === "attention") renderAttention();
+  document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === S.view));
+  $("#nav-attention")?.classList.toggle("has", hasAttention());
   if (S.view === "new" && $("#quick-form")) renderQuickChips();
   $("#btn-new").classList.toggle("on", S.view === "new");
   $("#app").classList.toggle("list-open", S.view === "empty");
@@ -785,6 +938,8 @@ async function decide(id, decision) {
     await api("POST", `/v1/api/approvals/${id}/decision`, { decision });
     S.approvals.delete(id);
     renderDock();
+    if (S.view === "attention") renderAttention();
+    toast(decision === "approve" ? "已批准" : "已拒绝");
   } catch (e) { toast("审批失败：" + e.message); }
 }
 
@@ -1380,9 +1535,15 @@ document.addEventListener("click", (ev) => {
   if (!ev.target.closest("#machine-pop, #machine-btn")) closeMachinePicker();
   if (!ev.target.closest("#chip-pop, [data-chip]")) $("#chip-pop")?.classList.add("hidden");
   if (!ev.target.closest("#mention-pop, #quick-form textarea")) $("#mention-pop")?.classList.add("hidden");
-  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention]");
+  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card]");
   if (!t) return;
   if (t.dataset.pick !== undefined) return setMachine(t.dataset.pick);
+  if (t.dataset.view) return setView(t.dataset.view);
+  if (t.dataset.fleetStatus) { S.fleet.status = t.dataset.fleetStatus; return renderFleet(); }
+  if (t.dataset.newOn) return openQuick({ node: t.dataset.newOn, dir: "", autoNode: false });
+  if (t.dataset.ack) { api("POST", `/v1/api/sessions/${t.dataset.ack}/read`).catch((e) => toast("操作失败：" + e.message)); const s = S.sessions.get(t.dataset.ack); if (s) { s.unread = false; render(); } return; }
+  if (t.dataset.resume) { api("POST", `/v1/api/sessions/${t.dataset.resume}/resume`).then(() => toast("已请求恢复"), (e) => toast("恢复失败：" + e.message)); return; }
+  if (t.dataset.machineCard) { S.view = "empty"; return setMachine(t.dataset.machineCard); }
   if (t.dataset.chip) { ev.preventDefault(); return openChip(t.dataset.chip, t); }
   if (t.dataset.choice) { pickChoice(t.dataset.choice); $("#chip-pop").classList.add("hidden"); return $("#quick-form textarea")?.focus(); }
   if (t.dataset.mention) return applyMention(t.dataset.mention);
@@ -1425,6 +1586,7 @@ document.addEventListener("submit", (ev) => {
 document.addEventListener("input", (ev) => {
   if (ev.target.id === "search") { S.filter.q = ev.target.value.trim().toLowerCase(); renderList(); }
   if (ev.target.id === "machine-q") renderMachineOptions(ev.target.value.trim().toLowerCase());
+  if (ev.target.id === "fleet-q") { S.fleet.q = ev.target.value.trim(); renderFleet(); }
   if (ev.target.matches(".composer textarea")) { // grow with the text, up to the CSS max-height
     ev.target.style.height = "auto";
     ev.target.style.height = ev.target.scrollHeight + "px";
@@ -1445,11 +1607,22 @@ document.addEventListener("keydown", (ev) => {
   }
   if (ev.key === "Escape" && !$("#chip-pop")?.classList.contains("hidden") && $("#chip-pop")) { $("#chip-pop").classList.add("hidden"); return; }
   if (ev.key === "Escape" && !$("#machine-pop").classList.contains("hidden")) { closeMachinePicker(); $("#machine-btn").focus(); return; }
-  if (ev.key === "Enter" && ev.target.id === "machine-q") { ev.preventDefault(); $("#machine-opts .mopt")?.click(); return; }
+  if (ev.target.id === "machine-q" && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
+    ev.preventDefault();
+    const opts = [...document.querySelectorAll("#machine-opts .mopt")];
+    let i = opts.findIndex((o) => o.classList.contains("kb"));
+    opts[i]?.classList.remove("kb");
+    i = (i + (ev.key === "ArrowDown" ? 1 : opts.length - 1)) % opts.length;
+    opts[i]?.classList.add("kb");
+    opts[i]?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  if (ev.key === "Enter" && ev.target.id === "machine-q") { ev.preventDefault(); ($("#machine-opts .mopt.kb") || $("#machine-opts .mopt"))?.click(); return; }
   if (ev.key === "Escape" && !document.querySelector("dialog[open]") && S.view !== "empty" && !ev.target.closest("input,textarea")) closeSession();
 });
 $("#btn-new").innerHTML = `${icon("plus")}新任务`;
 $("#btn-new").onclick = () => openQuick();
+document.querySelectorAll("[data-icon]").forEach((e) => { e.innerHTML = icon(e.dataset.icon); });
 $("#machine-btn").onclick = () => $("#machine-pop").classList.contains("hidden") ? openMachinePicker() : closeMachinePicker();
 $("#search").parentElement.querySelector(".search-icon").innerHTML = icon("search");
 $("#btn-rail").innerHTML = icon("sidebar");
