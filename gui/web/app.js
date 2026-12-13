@@ -39,6 +39,7 @@ const ICONS = {
   back: "M15 6l-6 6 6 6",
   batch: "M4 7h16M4 12h16M4 17h10",
   chevron: "M7 10l5 5 5-5",
+  tools: "M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17v3h3l5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.8-.8-.8-2.8z",
   check: "M5 12.5l4.5 4.5L19 7",
 };
 const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
@@ -532,23 +533,156 @@ function renderConvoHead() {
     </div>` : ""}`;
 }
 
-const toolEntry = (name, text) => {
-  const first = String(text || "").split("\n")[0];
-  const long = String(text || "").length > first.length || first.length > 120;
-  return long
-    ? `<details class="tool"><summary><b>${esc(name)}</b><span>${esc(first)}</span></summary><pre>${esc(text)}</pre></details>`
-    : `<details class="tool"><summary><b>${esc(name)}</b><span>${esc(first)}</span></summary></details>`;
-};
+// ---------------------------------------------------------------- conversation
+// Rendered like desktop agent apps (Codex): the person's messages are tinted
+// bubbles on the right, the agent's replies are full-width Markdown under its
+// name on the left, and a run of tool calls folds into one line that says
+// what was done. Everything is escaped before any Markdown is applied.
+
+const AGENT_MARK = { claude_code: "C", codex: "X", zcode: "Z", deepseek_harness: "D", pty: ">", fake: "F" };
+
+// inline formats one line of Markdown: `code`, **bold**, *italic*, links.
+function inline(text) {
+  const codes = [];
+  let t = esc(text).replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  t = t.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>")
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`)
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, pre, url) => `${pre}<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`);
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+}
+
+// markdown renders the block structure agents actually emit: fenced code,
+// headings, lists, quotes, tables, rules and paragraphs.
+function markdown(src) {
+  const lines = String(src ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  const isBlockStart = (l) => /^\s*(```|#{1,6}\s|>|[-*+]\s|\d+[.)]\s|\|)/.test(l) || /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(l);
+  for (let i = 0; i < lines.length;) {
+    const l = lines[i];
+    const fence = l.match(/^\s*```\s*([\w+-]*)/);
+    if (fence) {
+      const buf = [];
+      for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) buf.push(lines[i]);
+      i++;
+      out.push(`<div class="code"><div class="code-head"><span>${esc(fence[1] || "")}</span><button class="quiet copy" data-action="copy" title="复制">复制</button></div><pre><code>${esc(buf.join("\n"))}</code></pre></div>`);
+      continue;
+    }
+    const h = l.match(/^\s*(#{1,6})\s+(.*)$/);
+    if (h) { const lv = Math.min(h[1].length + 2, 6); out.push(`<h${lv}>${inline(h[2])}</h${lv}>`); i++; continue; }
+    if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(l)) { out.push("<hr>"); i++; continue; }
+    if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] || "")) {
+      const cells = (row) => row.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const head = cells(l);
+      const rows = [];
+      for (i += 2; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) rows.push(cells(lines[i]));
+      out.push(`<div class="table"><table><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) =>
+        `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+      continue;
+    }
+    if (/^\s*>/.test(l)) {
+      const buf = [];
+      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) buf.push(lines[i].replace(/^\s*>\s?/, ""));
+      out.push(`<blockquote>${markdown(buf.join("\n"))}</blockquote>`);
+      continue;
+    }
+    const li = l.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+    if (li) {
+      const items = [];
+      for (; i < lines.length; i++) {
+        const m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+        if (m) { items.push({ indent: m[1].length, ordered: /\d/.test(m[2]), text: m[3] }); continue; }
+        if (/^\s{2,}\S/.test(lines[i]) && items.length) { items[items.length - 1].text += " " + lines[i].trim(); continue; }
+        break;
+      }
+      // Nest by indentation: deeper items become a list inside the item above.
+      const build = (from, indent) => {
+        const tag = items[from].ordered ? "ol" : "ul";
+        let html = `<${tag}>`, k = from;
+        while (k < items.length && items[k].indent >= indent) {
+          if (items[k].indent > indent) { const [sub, next] = build(k, items[k].indent); html = html.replace(/<\/li>$/, sub + "</li>"); k = next; continue; }
+          html += `<li>${inline(items[k].text)}</li>`;
+          k++;
+        }
+        return [html + `</${tag}>`, k];
+      };
+      for (let k = 0; k < items.length;) { const [html, next] = build(k, items[k].indent); out.push(html); k = next; }
+      continue;
+    }
+    if (!l.trim()) { i++; continue; }
+    const para = [];
+    for (; i < lines.length && lines[i].trim() && !(para.length && isBlockStart(lines[i])); i++) para.push(lines[i]);
+    out.push(`<p>${para.map(inline).join("<br>")}</p>`);
+  }
+  return out.join("");
+}
+
+// What a tool call did, in words, for the folded summary line.
+const TOOL_KIND = [
+  [/^(bash|shell|exec|run|powershell|command|local_shell)/i, "cmd"],
+  [/^(edit|write|multiedit|notebookedit|apply_patch|patch|create|str_replace)/i, "edit"],
+  [/^(read|view|cat|open)/i, "read"],
+  [/^(grep|glob|search|find|ls|list)/i, "search"],
+  [/^(webfetch|websearch|fetch|browse|web)/i, "web"],
+  [/^(task|agent)/i, "agent"],
+  [/^(todowrite|todo|update_plan|plan)/i, "plan"],
+];
+const TOOL_WORDS = { cmd: ["运行了", "条命令"], edit: ["编辑了", "个文件"], read: ["查看了", "个文件"], search: ["搜索了", "次"], web: ["访问了", "个网页"], agent: ["启动了", "个子任务"], plan: ["更新了", "次计划"], other: ["调用了", "次工具"] };
+const toolKind = (name) => (TOOL_KIND.find(([re]) => re.test(name || "")) || [null, "other"])[1];
+
+function toolRun(tools) {
+  const counts = {};
+  for (const t of tools) counts[toolKind(t.tool)] = (counts[toolKind(t.tool)] || 0) + 1;
+  const summary = Object.entries(counts).map(([k, n]) => `${TOOL_WORDS[k][0]} ${n} ${TOOL_WORDS[k][1]}`).join("，");
+  const last = tools[tools.length - 1];
+  return `<details class="toolrun"><summary><span class="tr-icon">${icon("tools")}</span><span class="tr-sum">${esc(summary)}</span>
+      <span class="tr-last">${esc(last.text?.split("\n")[0] || last.tool || "")}</span></summary>
+    <ol>${tools.map((t) => `<li><b>${esc(t.tool || "tool")}</b><code>${esc(t.text || "")}</code></li>`).join("")}</ol></details>`;
+}
+
+const LONG_USER = 900; // characters before a person's message folds
+function userBlock(text, at) {
+  const long = String(text).length > LONG_USER || String(text).split("\n").length > 14;
+  return `<div class="ex-user">
+      <div class="who-line">${at ? `<span class="t">${esc(new Date(at).toLocaleString())}</span>` : ""}<span>你</span></div>
+      <div class="bubble ${long ? "folded" : ""}">${esc(text)}${long ? `<button class="quiet more" data-action="unfold">展开全文</button>` : ""}</div>
+    </div>`;
+}
+
+function aiBlock(agent, parts, at) {
+  if (!parts.length) return "";
+  return `<div class="ex-ai">
+      <div class="who-line"><span class="avatar a-${esc(agent)}">${esc(AGENT_MARK[agent] || "A")}</span><span class="name">${esc(agentName(agent))}</span>${at ? `<span class="t">${esc(new Date(at).toLocaleString())}</span>` : ""}</div>
+      <div class="ai-body">${parts.join("")}</div>
+    </div>`;
+}
+
+// exchange turns a flat message list into user + agent blocks, folding
+// consecutive tool calls into runs.
+function exchanges(items, agent) {
+  const html = [];
+  let parts = [], tools = [], firstAt = null;
+  const flushTools = () => { if (tools.length) { parts.push(toolRun(tools)); tools = []; } };
+  const flushAI = () => { flushTools(); html.push(aiBlock(agent, parts, firstAt)); parts = []; firstAt = null; };
+  for (const m of items) {
+    if (m.role === "user") { flushAI(); html.push(userBlock(m.text, m.at)); continue; }
+    if (!firstAt) firstAt = m.at;
+    if (m.role === "tool") { tools.push(m); continue; }
+    flushTools();
+    parts.push(`<div class="md">${markdown(m.text)}${m.truncated ? `<p class="muted">…（内容过长，已截断）</p>` : ""}</div>`);
+  }
+  flushAI();
+  return html.join("");
+}
 
 function renderStream() {
   const box = $("#stream");
   if (!box) return;
+  const s = S.sessions.get(S.selected) || {};
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80 || !box.dataset.loaded;
   let html = "";
   if (streamData.transcript) {
-    const list = streamData.transcript;
-    html = list.length ? list.map((m) => m.role === "tool" ? toolEntry(m.tool, m.text)
-      : `<div class="msg ${m.role === "user" ? "user" : "assistant"}">${esc(m.text)}${m.at ? `<span class="when">${esc(new Date(m.at).toLocaleString())}</span>` : ""}</div>`).join("")
+    html = streamData.transcript.length ? exchanges(streamData.transcript, s.agent_kind)
       : `<p class="notice">还没有同步到对话内容，节点每 15 秒扫描一次。</p>`;
   } else {
     const { turns, events } = streamData;
@@ -557,18 +691,32 @@ function renderStream() {
       if (e.kind !== "session.message") continue;
       const t = e.body.turn_id || "";
       if (!byTurn.has(t)) byTurn.set(t, []);
-      byTurn.get(t).push(e.body);
+      byTurn.get(t).push({ ...e.body, at: e.at });
     }
-    const msg = (m) => m.role === "tool" ? toolEntry(m.tool, m.text)
-      : m.role === "user" ? "" : `<div class="msg assistant">${esc(m.text)}${m.truncated ? ` <span class="muted">…（已截断）</span>` : ""}</div>`;
-    html = turns.map((t) => `
-      <div class="turn-sep">第 ${t.index} 回合 · ${t.started_at ? new Date(t.started_at).toLocaleString() : "等待节点认领"}${t.outcome ? ` · ${t.outcome === "success" ? "成功" : t.outcome === "interrupted" ? "已中断" : "出错"}` : ""}</div>
-      ${t.input ? `<div class="msg user">${esc(t.input)}</div>` : ""}
-      ${(byTurn.get(t.id) || []).map(msg).join("")}
-      ${t.ended_at && t.summary ? `<div class="result"><div class="result-label">结果</div>${esc(t.summary)}</div>` : ""}`).join("")
-      || `<p class="notice">任务已派发，等待节点认领。</p>`;
+    html = turns.map((t) => {
+      const msgs = (byTurn.get(t.id) || []).filter((m) => m.role !== "user");
+      const lastText = [...msgs].reverse().find((m) => m.role === "assistant")?.text?.trim();
+      const items = [];
+      if (t.input) items.push({ role: "user", text: t.input, at: t.created_at || t.started_at });
+      items.push(...msgs);
+      // The turn summary is usually the final reply: show it only when it adds something.
+      if (t.ended_at && t.summary && t.summary.trim() !== lastText) items.push({ role: "assistant", text: t.summary, at: t.ended_at });
+      const outcome = t.outcome === "success" ? "" : t.outcome === "interrupted" ? "已中断" : t.outcome ? "出错" : "";
+      const running = !t.ended_at && ["running", "starting", "awaiting_approval", "awaiting_input"].includes(s.state);
+      return `${turns.length > 1 ? `<div class="turn-sep">第 ${t.index} 回合${outcome ? ` · ${outcome}` : ""}</div>` : ""}
+        ${exchanges(items, s.agent_kind)}
+        ${running ? `<div class="working"><span class="sd running"></span>${s.state === "awaiting_approval" ? "等待审批" : s.state === "awaiting_input" ? "等待输入" : "正在执行…"}</div>` : ""}
+        ${!t.started_at ? `<div class="working"><span class="sd"></span>等待节点认领</div>` : ""}`;
+    }).join("") || `<p class="notice">任务已派发，等待节点认领。</p>`;
   }
+  // Content only appends, so what the reader opened is kept by position.
+  const sameSession = box.dataset.session === S.selected;
+  const opened = sameSession ? [...box.querySelectorAll("details.toolrun")].map((d) => d.open) : [];
+  const unfolded = sameSession ? [...box.querySelectorAll(".bubble")].map((b) => !b.classList.contains("folded")) : [];
   box.innerHTML = `<div class="stream-inner">${html}</div>`;
+  box.querySelectorAll("details.toolrun").forEach((d, i) => { if (opened[i]) d.open = true; });
+  box.querySelectorAll(".bubble").forEach((b, i) => { if (unfolded[i] && b.classList.contains("folded")) { b.classList.remove("folded"); b.querySelector(".more")?.remove(); } });
+  box.dataset.session = S.selected;
   box.dataset.loaded = "1";
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
@@ -1029,6 +1177,13 @@ document.addEventListener("click", (ev) => {
     case "close": return closeSession();
     case "interrupt": case "stop": case "resume": return sessionAction(t.dataset.action);
     case "send": return sendFollowUp();
+    case "copy": {
+      const code = t.closest(".code")?.querySelector("code")?.textContent || "";
+      navigator.clipboard?.writeText(code).then(() => { t.textContent = "已复制"; setTimeout(() => { t.textContent = "复制"; }, 1500); },
+        () => toast("复制失败：浏览器不允许访问剪贴板"));
+      return;
+    }
+    case "unfold": t.closest(".bubble").classList.remove("folded"); t.remove(); return;
     case "approve": return decide(t.dataset.id, "approve");
     case "deny": return decide(t.dataset.id, "deny");
     case "estop": return toggleEmergency();
