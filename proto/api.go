@@ -269,6 +269,23 @@ type CreateProjectRequest struct {
 type AddProjectLocationRequest struct {
 	NodeID string `json:"node_id"`
 	Path   string `json:"path"`
+	// Locations adds several checkouts in one transaction (V0.7), e.g. the
+	// same path on every machine of a group. NodeID/Path may then be empty.
+	Locations []ProjectLocation `json:"locations,omitempty"`
+}
+
+// UpdateProjectRequest is PATCH /v1/api/projects/{id} (V0.7).
+type UpdateProjectRequest struct {
+	Name      *string `json:"name,omitempty"`
+	VCSRemote *string `json:"vcs_remote,omitempty"`
+}
+
+// MergeProjectsRequest is POST /v1/api/projects/{id}/merge (V0.7): the
+// listed projects are folded into {id}. Their checkouts and sessions move
+// over and they are deleted. Used when the same repository was discovered
+// on several machines as separate projects.
+type MergeProjectsRequest struct {
+	ProjectIDs []string `json:"project_ids"`
 }
 
 type CreateMachineGroupRequest struct {

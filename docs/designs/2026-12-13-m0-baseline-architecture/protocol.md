@@ -198,7 +198,9 @@ sequenceDiagram
 | POST | `/v1/api/approvals/{id}/decision` | `{decision, note?}` |
 | POST | `/v1/api/machine-groups` `/goal-groups` `/projects` | 新建 |
 | PUT | `/v1/api/machine-groups/{id}/members` | `{node_ids}` 替换成员 |
-| POST | `/v1/api/projects/{id}/locations` | `{node_id, path}` 添加检出位置 |
+| POST | `/v1/api/projects/{id}/locations` | `{node_id, path}` 添加检出位置；V0.7 起可用 `{locations: [{node_id, path}, …]}` 在一个事务里批量添加（同一路径登记到多台机器） |
+| PATCH | `/v1/api/projects/{id}` | V0.7：`{name?, vcs_remote?}` 重命名或设置远端 |
+| POST | `/v1/api/projects/{id}/merge` | V0.7：`{project_ids: […]}` 把同一仓库被分别发现的多个项目合并进来：检出位置（去重）与会话移过来，原项目删除；派发记录保留原目标作为历史 |
 | PATCH | `/v1/api/nodes/{id}` | `{name?, labels?, admin_state?}`：cordon / uncordon / revoke（revoke 会立即断开连接） |
 | POST | `/v1/api/enroll-tokens` | 生成纳管令牌与一键安装命令 |
 | POST | `/v1/api/nodes/{id}/rpc/{method}` | RPC 代理（git diff 等；节点离线时返回 503） |

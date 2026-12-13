@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"agentfleet/proto"
@@ -486,18 +487,117 @@ func (t *txn) addLocation(projectID, nodeID, path string) error {
 
 func (s *SQLite) AddProjectLocation(ctx context.Context, projectID string, req proto.AddProjectLocationRequest) (proto.Project, error) {
 	var p proto.Project
+	locs := req.Locations
+	if req.NodeID != "" || req.Path != "" || len(locs) == 0 {
+		locs = append([]proto.ProjectLocation{{NodeID: req.NodeID, Path: req.Path}}, locs...)
+	}
 	err := s.tx(ctx, func(t *txn) error {
 		if _, err := t.project(projectID); err != nil {
 			return err
 		}
-		if err := t.addLocation(projectID, req.NodeID, req.Path); err != nil {
-			return err
+		for _, l := range locs {
+			if err := t.addLocation(projectID, l.NodeID, l.Path); err != nil {
+				return err
+			}
 		}
 		var err error
 		if p, err = t.project(projectID); err != nil {
 			return err
 		}
 		return t.change(proto.EntityProject, projectID, proto.OpUpsert, p)
+	})
+	return p, err
+}
+
+// UpdateProject renames a project or sets its git remote (V0.7).
+func (s *SQLite) UpdateProject(ctx context.Context, id string, req proto.UpdateProjectRequest) (proto.Project, error) {
+	var p proto.Project
+	err := s.tx(ctx, func(t *txn) error {
+		if _, err := t.project(id); err != nil {
+			return err
+		}
+		if req.Name != nil {
+			name := strings.TrimSpace(*req.Name)
+			if name == "" {
+				return badRequest("name cannot be empty")
+			}
+			if _, err := t.exec(`UPDATE projects SET name = ? WHERE id = ?`, name, id); err != nil {
+				return err
+			}
+		}
+		if req.VCSRemote != nil {
+			if _, err := t.exec(`UPDATE projects SET vcs_remote = ? WHERE id = ?`, nullStr(strings.TrimSpace(*req.VCSRemote)), id); err != nil {
+				return conflict("another project already has this vcs_remote")
+			}
+		}
+		var err error
+		if p, err = t.project(id); err != nil {
+			return err
+		}
+		return t.change(proto.EntityProject, id, proto.OpUpsert, p)
+	})
+	return p, err
+}
+
+// MergeProjects folds others into id: checkouts and sessions move over and
+// the others are deleted, all in one transaction with a change row for
+// everything the GUI shows (V0.7). Dispatches keep their original target as
+// history.
+func (s *SQLite) MergeProjects(ctx context.Context, id string, others []string) (proto.Project, error) {
+	var p proto.Project
+	err := s.tx(ctx, func(t *txn) error {
+		if _, err := t.project(id); err != nil {
+			return err
+		}
+		for _, o := range others {
+			if o == id {
+				return badRequest("a project cannot be merged into itself")
+			}
+			if _, err := t.project(o); err != nil {
+				return err
+			}
+			if _, err := t.exec(`INSERT OR IGNORE INTO project_locations(project_id, node_id, path, discovered)
+				SELECT ?, node_id, path, discovered FROM project_locations WHERE project_id = ?`, id, o); err != nil {
+				return err
+			}
+			rows, err := t.query(`SELECT id FROM sessions WHERE project_id = ?`, o)
+			if err != nil {
+				return err
+			}
+			var moved []string
+			for rows.Next() {
+				var sid string
+				if err := rows.Scan(&sid); err != nil {
+					rows.Close()
+					return err
+				}
+				moved = append(moved, sid)
+			}
+			rows.Close()
+			if _, err := t.exec(`UPDATE sessions SET project_id = ? WHERE project_id = ?`, id, o); err != nil {
+				return err
+			}
+			for _, sid := range moved {
+				sess, err := t.session(sid)
+				if err != nil {
+					return err
+				}
+				if err := t.change(proto.EntitySession, sid, proto.OpUpsert, sess); err != nil {
+					return err
+				}
+			}
+			if _, err := t.exec(`DELETE FROM projects WHERE id = ?`, o); err != nil {
+				return err
+			}
+			if err := t.change(proto.EntityProject, o, proto.OpDelete, nil); err != nil {
+				return err
+			}
+		}
+		var err error
+		if p, err = t.project(id); err != nil {
+			return err
+		}
+		return t.change(proto.EntityProject, id, proto.OpUpsert, p)
 	})
 	return p, err
 }

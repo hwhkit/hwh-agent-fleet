@@ -153,6 +153,8 @@ func (s *Server) routes() {
 	api("GET /v1/api/projects", s.handleListProjects)
 	api("POST /v1/api/projects", s.idempotent(s.handleCreateProject))
 	api("POST /v1/api/projects/{id}/locations", s.handleAddLocation)
+	api("PATCH /v1/api/projects/{id}", s.handleUpdateProject)
+	api("POST /v1/api/projects/{id}/merge", s.handleMergeProjects)
 	api("GET /v1/api/sessions", s.handleListSessions)
 	api("GET /v1/api/sessions/{id}", s.handleGetSession)
 	api("GET /v1/api/sessions/{id}/turns", s.handleListTurns)

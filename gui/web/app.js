@@ -502,8 +502,177 @@ const hasAttention = () => S.approvals.size > 0 || [...S.sessions.values()].some
 function setView(v) {
   S.view = v;
   S.selected = null;
-  if (v === "fleet") $("#main").innerHTML = "";
+  if (["fleet", "projects"].includes(v)) $("#main").innerHTML = "";
   render();
+}
+
+// ---------------------------------------------------------------- projects
+// A repository is the other axis an operator thinks in (V0.7): where is it
+// checked out, what is happening in it, and "do X in every checkout".
+// Discovery registers one project per machine, so same-named projects are
+// offered for merging.
+
+S.projQ = "";
+const projSessions = (pid) => [...S.sessions.values()].filter((s) => s.project_id === pid);
+const sameName = (p) => [...S.projects.values()].filter((o) => o.id !== p.id && o.name.toLowerCase() === p.name.toLowerCase());
+
+function renderProjects() {
+  if (!$("#projects-page")) {
+    $("#main").innerHTML = `<div class="page" id="projects-page">
+      <header class="page-head"><div class="ph-title"><h1>项目</h1><p class="sub" id="projects-sub"></p></div>
+        <label class="search page-search"><span class="search-icon">${icon("search")}</span><input id="proj-q" type="search" placeholder="搜索项目、远端、路径" value="${esc(S.projQ)}"></label>
+        <button data-admin="projects">${icon("plus")}登记项目</button></header>
+      <div id="dup-banner"></div><div id="projects-list" class="plist"></div></div>`;
+  }
+  const q = S.projQ.toLowerCase();
+  const list = [...S.projects.values()].filter((p) => !q || `${p.name} ${p.vcs_remote || ""} ${(p.locations || []).map((l) => l.path).join(" ")}`.toLowerCase().includes(q))
+    .map((p) => {
+      const ss = projSessions(p.id);
+      const last = ss.reduce((t, s) => (new Date(s.updated_at) > t ? new Date(s.updated_at) : t), new Date(0));
+      return { p, ss, last };
+    }).sort((a, b) => b.last - a.last);
+  const dupNames = new Set([...S.projects.values()].filter((p) => sameName(p).length).map((p) => p.name.toLowerCase()));
+  $("#projects-sub").textContent = `${S.projects.size} 个项目 · 按最近活动排序`;
+  $("#dup-banner").innerHTML = dupNames.size ? `<div class="banner">${icon("folder")}<span>有 ${dupNames.size} 组同名项目，可能是同一个仓库在不同机器上被分别发现。打开其中一个即可合并。</span></div>` : "";
+  $("#projects-list").innerHTML = list.map(({ p, ss, last }) => {
+    const locs = p.locations || [];
+    const online = locs.filter((l) => S.nodes.get(l.node_id)?.presence === "online").length;
+    const active = ss.filter(isActive).length, needs = ss.filter(needsMe).length;
+    return `<button class="prow" data-project="${p.id}">
+      <span class="pr-name">${icon("folder")}<b>${esc(p.name)}</b>${dupNames.has(p.name.toLowerCase()) ? `<span class="tag warn-tag">同名</span>` : ""}</span>
+      <span class="pr-meta">${locs.length} 台机器${locs.length ? `（${online} 在线）` : ""}${p.vcs_remote ? ` · ${esc(p.vcs_remote)}` : ""}</span>
+      <span class="pr-state">${active ? `<span class="pill running">${active} 进行中</span>` : ""}${needs ? `<span class="pill waiting">${needs} 需要处理</span>` : ""}</span>
+      <span class="pr-when">${last.getTime() ? esc(ago(last)) : "—"}</span></button>`;
+  }).join("") || `<div class="list-empty">没有项目</div>`;
+}
+
+function openProject(id) {
+  S.view = "project";
+  S.projectId = id;
+  S.selected = null;
+  $("#main").innerHTML = "";
+  render();
+}
+
+function renderProject() {
+  const p = S.projects.get(S.projectId);
+  if (!p) { S.view = "projects"; return renderProjects(); }
+  const locs = p.locations || [];
+  const ss = projSessions(p.id).sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
+  const dups = sameName(p);
+  const nodesHere = locs.map((l) => S.nodes.get(l.node_id)).filter(Boolean);
+  // Build the page once; afterwards refresh the parts without inputs.
+  if ($("#project-page")?.dataset.id !== p.id) {
+    const agents = [...new Set(nodesHere.flatMap((n) => (n.agents || []).map((a) => a.kind)))];
+    $("#main").innerHTML = `<div class="page" id="project-page" data-id="${esc(p.id)}">
+      <header class="page-head"><div class="ph-title"><p class="crumb"><a href="#" data-view="projects">项目</a> ›</p>
+        <h1 id="proj-title"></h1><p class="sub" id="proj-sub"></p></div>
+        <button data-proj-rename>重命名</button></header>
+      <div id="proj-dups"></div>
+      <section class="psec"><h3>在全部检出位置派发</h3>
+        <form id="fanout-form" class="composer fanout">
+          <textarea name="instruction" rows="2" placeholder="例如：把依赖升级到最新补丁版本并跑测试（每台机器各开一个会话）"></textarea>
+          <div class="qrow"><div class="qchips" id="fanout-nodes"></div>
+            <select name="agent" class="agent-sel">${agents.map((a) => `<option value="${esc(a)}">${esc(agentName(a))}</option>`).join("") || `<option value="">无可用智能体</option>`}</select>
+            <button class="primary send" type="submit" title="派发" aria-label="派发">${icon("send")}</button></div>
+          <p class="error" id="fanout-msg"></p>
+        </form></section>
+      <section class="psec"><h3>检出位置</h3><div id="proj-locs"></div>
+        <details class="addlocs"><summary>${icon("plus")}添加到更多机器</summary>
+          <form id="addlocs-form">
+            <label class="field">路径（每台机器上相同的路径）<input name="path" required spellcheck="false" placeholder="/home/me/src/${esc(p.name)}"></label>
+            ${S.mgroups.size ? `<label class="field">按机器组选择<select name="grp"><option value="">—</option>${[...S.mgroups.values()].map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join("")}</select></label>` : ""}
+            <div class="chips" id="addlocs-nodes"></div>
+            <div class="row"><p class="error" id="addlocs-msg"></p><button class="primary">添加</button></div>
+          </form></details></section>
+      <section class="psec"><h3>最近的对话</h3><div id="proj-sessions" class="plist"></div></section>
+    </div>`;
+    mountProject(p);
+  }
+  $("#proj-title").innerHTML = `${esc(p.name)}`;
+  $("#proj-sub").textContent = [p.vcs_remote, `${locs.length} 个检出位置`, `${ss.length} 个对话`].filter(Boolean).join(" · ");
+  $("#proj-dups").innerHTML = dups.length ? `<div class="banner">${icon("folder")}<span>还有 ${dups.length} 个同名项目「${esc(p.name)}」（${dups.map((d) => (d.locations || []).map((l) => nodeName(l.node_id)).join("、") || "无检出").map(esc).join("；")}），可能是同一个仓库。</span>
+      <button class="primary" data-merge="${esc(dups.map((d) => d.id).join(","))}">合并到这里</button></div>` : "";
+  $("#proj-locs").innerHTML = locs.length ? `<table><tr><th>机器</th><th>路径</th><th>对话</th><th>最近活动</th></tr>${locs.map((l) => {
+    const n = S.nodes.get(l.node_id);
+    const here = ss.filter((s) => s.node_id === l.node_id);
+    const last = here[0];
+    return `<tr><td><span class="dot ${n?.presence === "online" ? "online" : ""}"></span>${esc(nodeName(l.node_id))}</td>
+      <td class="mono">${esc(l.path)}${l.discovered ? ` <span class="tag">自动发现</span>` : ""}</td><td>${here.length || "—"}</td>
+      <td>${last ? esc(ago(last.updated_at)) : "—"}</td></tr>`;
+  }).join("")}</table>` : `<p class="muted">还没有检出位置。</p>`;
+  $("#proj-sessions").innerHTML = ss.slice(0, 30).map((s) => `<button class="prow" data-session="${s.id}">
+      <span class="pr-name"><span class="sd ${isObserved(s) && attention(s.state) !== "waiting" ? "observed" : attention(s.state)}"></span><b>${esc(s.title || "(无标题)")}</b></span>
+      <span class="pr-meta">${esc(nodeName(s.node_id))} · ${esc(agentName(s.agent_kind))}</span><span class="pr-state">${statePill(s)}</span>
+      <span class="pr-when">${esc(ago(s.updated_at))}</span></button>`).join("") || `<p class="muted">还没有对话。</p>`;
+  // Fan-out targets: every active checkout, online ones preselected.
+  const box = $("#fanout-nodes");
+  const picked = new Set([...box.querySelectorAll("input:checked")].map((i) => i.value));
+  const first = !box.dataset.ready;
+  box.innerHTML = nodesHere.filter((n) => n.admin_state === "active").map((n) => `<label class="chip"><input type="checkbox" name="node" value="${n.id}"
+      ${first ? (n.presence === "online" ? "checked" : "") : picked.has(n.id) ? "checked" : ""}><span class="sd ${n.presence === "online" ? "completed" : ""}"></span>${esc(n.name)}</label>`).join("")
+    || `<span class="muted">没有可派发的检出位置</span>`;
+  box.dataset.ready = "1";
+  const addBox = $("#addlocs-nodes");
+  const addPicked = new Set([...addBox.querySelectorAll("input:checked")].map((i) => i.value));
+  addBox.innerHTML = liveMachines().filter((n) => n.admin_state === "active" && !locs.some((l) => l.node_id === n.id)).map((n) =>
+    `<label class="chip"><input type="checkbox" name="node" value="${n.id}" ${addPicked.has(n.id) ? "checked" : ""}><span class="sd ${n.presence === "online" ? "completed" : ""}"></span>${esc(n.name)}</label>`).join("")
+    || `<span class="muted">所有机器都已有检出位置</span>`;
+}
+
+function mountProject(p) {
+  $("#fanout-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = new FormData(ev.target);
+    const nodes = f.getAll("node"), msg = $("#fanout-msg");
+    msg.textContent = "";
+    if (!f.get("instruction").trim()) { msg.textContent = "写下要做的事"; return; }
+    if (!nodes.length) { msg.textContent = "至少选择一台机器"; return; }
+    if (S.emergency?.engaged) { msg.textContent = "急停已启用，解除后才能派发。"; return; }
+    try {
+      const r = await api("POST", "/v1/api/dispatches", { instruction: f.get("instruction").trim(),
+        target: { agent_kind: f.get("agent"), project_id: p.id, node_ids: nodes } }, { "Idempotency-Key": uuid() });
+      ev.target.reset();
+      toast(`已派发到 ${r.sessions.length} 台机器` + (r.skipped?.length ? `，跳过 ${r.skipped.length} 台：${r.skipped.map((s) => s.reason).join("；")}` : ""));
+      $("#fanout-nodes").dataset.ready = "";
+      render();
+    } catch (e) { msg.textContent = e.message; }
+  });
+  $("#fanout-form textarea").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); ev.target.form.requestSubmit(); }
+  });
+  const grp = $("#addlocs-form select[name=grp]");
+  grp?.addEventListener("change", () => {
+    const members = new Set(S.mgroups.get(grp.value)?.node_ids || []);
+    document.querySelectorAll("#addlocs-nodes input").forEach((i) => { i.checked = members.has(i.value); });
+  });
+  $("#addlocs-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = new FormData(ev.target), path = f.get("path").trim(), nodes = f.getAll("node");
+    if (!nodes.length) { $("#addlocs-msg").textContent = "至少选择一台机器"; return; }
+    try {
+      await api("POST", `/v1/api/projects/${p.id}/locations`, { locations: nodes.map((n) => ({ node_id: n, path })) });
+      toast(`已添加到 ${nodes.length} 台机器`);
+      ev.target.reset();
+      ev.target.closest("details").open = false;
+    } catch (e) { $("#addlocs-msg").textContent = e.message; }
+  });
+}
+
+async function mergeProjects(ids) {
+  const p = S.projects.get(S.projectId);
+  if (!confirm(`把 ${ids.length} 个同名项目合并到「${p.name}」？它们的检出位置和对话会移过来，原项目删除。`)) return;
+  try {
+    await api("POST", `/v1/api/projects/${p.id}/merge`, { project_ids: ids });
+    toast("已合并");
+  } catch (e) { toast("合并失败：" + e.message); }
+}
+
+async function renameProject() {
+  const p = S.projects.get(S.projectId);
+  const name = prompt("项目名称", p.name);
+  if (name === null || !name.trim() || name.trim() === p.name) return;
+  try { await api("PATCH", `/v1/api/projects/${p.id}`, { name: name.trim() }); } catch (e) { toast("重命名失败：" + e.message); }
 }
 
 // ---------------------------------------------------------------- list
@@ -547,7 +716,9 @@ function render() {
   if (S.view === "empty") renderEmpty();
   if (S.view === "fleet") renderFleet();
   if (S.view === "attention") renderAttention();
-  document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === S.view));
+  if (S.view === "projects") renderProjects();
+  if (S.view === "project") renderProject();
+  document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === S.view || (S.view === "project" && b.dataset.view === "projects")));
   $("#nav-attention")?.classList.toggle("has", hasAttention());
   if (S.view === "new" && $("#quick-form")) renderQuickChips();
   $("#btn-new").classList.toggle("on", S.view === "new");
@@ -676,7 +847,7 @@ function renderConvoHead() {
   el.innerHTML = `
     <button class="icon-btn back-btn" data-action="close" title="返回对话列表" aria-label="返回">${icon("back")}</button>
     <div class="titles"><h1 title="${esc(s.title)}">${esc(s.title || "(无标题)")}</h1>
-      <div class="sub">${statePill(s)}&nbsp; ${esc(sub.join(" · "))}</div></div>
+      <div class="sub">${statePill(s)}&nbsp; ${esc([nodeName(s.node_id), agentName(s.agent_kind)].join(" · "))}${s.project_id ? ` · <a href="#" data-project="${esc(s.project_id)}">${esc(projectName(s.project_id))}</a>` : s.workdir ? ` · ${esc(s.workdir)}` : ""}</div></div>
     <div class="actions">
       <button data-action="new-here" title="在同一台机器和目录新建任务">${icon("plus")}新建</button>
     </div>
@@ -1535,10 +1706,13 @@ document.addEventListener("click", (ev) => {
   if (!ev.target.closest("#machine-pop, #machine-btn")) closeMachinePicker();
   if (!ev.target.closest("#chip-pop, [data-chip]")) $("#chip-pop")?.classList.add("hidden");
   if (!ev.target.closest("#mention-pop, #quick-form textarea")) $("#mention-pop")?.classList.add("hidden");
-  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card]");
+  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename]");
   if (!t) return;
   if (t.dataset.pick !== undefined) return setMachine(t.dataset.pick);
-  if (t.dataset.view) return setView(t.dataset.view);
+  if (t.dataset.view) { ev.preventDefault(); return setView(t.dataset.view); }
+  if (t.dataset.project) return openProject(t.dataset.project);
+  if (t.dataset.merge) return mergeProjects(t.dataset.merge.split(","));
+  if (t.dataset.projRename !== undefined) return renameProject();
   if (t.dataset.fleetStatus) { S.fleet.status = t.dataset.fleetStatus; return renderFleet(); }
   if (t.dataset.newOn) return openQuick({ node: t.dataset.newOn, dir: "", autoNode: false });
   if (t.dataset.ack) { api("POST", `/v1/api/sessions/${t.dataset.ack}/read`).catch((e) => toast("操作失败：" + e.message)); const s = S.sessions.get(t.dataset.ack); if (s) { s.unread = false; render(); } return; }
@@ -1587,6 +1761,7 @@ document.addEventListener("input", (ev) => {
   if (ev.target.id === "search") { S.filter.q = ev.target.value.trim().toLowerCase(); renderList(); }
   if (ev.target.id === "machine-q") renderMachineOptions(ev.target.value.trim().toLowerCase());
   if (ev.target.id === "fleet-q") { S.fleet.q = ev.target.value.trim(); renderFleet(); }
+  if (ev.target.id === "proj-q") { S.projQ = ev.target.value.trim(); renderProjects(); }
   if (ev.target.matches(".composer textarea")) { // grow with the text, up to the CSS max-height
     ev.target.style.height = "auto";
     ev.target.style.height = ev.target.scrollHeight + "px";

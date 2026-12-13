@@ -255,6 +255,25 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("observed transcript after append: %+v", tr)
 	}
 	checkLogin(t, e.url)
+
+	// V0.7 repositories: the same checkout registered twice (as discovery
+	// does on many machines) merges into one project and one location.
+	var dup proto.Project
+	e.do("POST", "/v1/api/projects", proto.CreateProjectRequest{Name: "demo-copy",
+		Locations: []proto.ProjectLocation{{NodeID: cfg.NodeID, Path: work}}}, &dup)
+	var merged proto.Project
+	if code := e.do("POST", "/v1/api/projects/"+proj.ID+"/merge", proto.MergeProjectsRequest{ProjectIDs: []string{dup.ID}}, &merged); code != http.StatusOK || len(merged.Locations) != 1 {
+		t.Fatalf("merge: %d %+v", code, merged)
+	}
+	if code := e.do("GET", "/v1/api/sessions?project_id="+dup.ID, nil, nil); code != http.StatusOK {
+		t.Fatalf("list after merge: %d", code)
+	}
+	newName := "demo"
+	var renamed proto.Project
+	e.do("PATCH", "/v1/api/projects/"+proj.ID, proto.UpdateProjectRequest{Name: &newName}, &renamed)
+	if renamed.Name != "demo" {
+		t.Fatalf("rename: %+v", renamed)
+	}
 	var nodeView proto.Node
 	e.do("GET", "/v1/api/nodes/"+cfg.NodeID, nil, &nodeView)
 	if nodeView.Presence != proto.PresenceOnline || len(nodeView.Agents) == 0 {

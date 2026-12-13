@@ -353,6 +353,30 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusCreated, v, err)
 }
 
+func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
+	var req proto.UpdateProjectRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.UpdateProject(r.Context(), r.PathValue("id"), req)
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleMergeProjects(w http.ResponseWriter, r *http.Request) {
+	var req proto.MergeProjectsRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	if len(req.ProjectIDs) == 0 {
+		writeError(w, &proto.APIError{Code: proto.ErrBadRequest, Message: "project_ids is required"})
+		return
+	}
+	v, err := s.store.MergeProjects(r.Context(), r.PathValue("id"), req.ProjectIDs)
+	respond(w, http.StatusOK, v, err)
+}
+
 func (s *Server) handleAddLocation(w http.ResponseWriter, r *http.Request) {
 	var req proto.AddProjectLocationRequest
 	if err := decode(r, &req); err != nil {
