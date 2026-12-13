@@ -123,7 +123,7 @@ func (i *Identity) PublicKey() string {
 	return base64.RawURLEncoding.EncodeToString(i.priv.Public().(ed25519.PublicKey))
 }
 
-// SignChallenge produces hello.auth.sig (docs/protocol.md §3).
+// SignChallenge produces hello.auth.sig (protocol.md §3).
 func (i *Identity) SignChallenge(nonce, nodeID string, hubTime time.Time) string {
 	return base64.RawURLEncoding.EncodeToString(ed25519.Sign(i.priv, proto.AuthSigningPayload(nonce, nodeID, hubTime)))
 }

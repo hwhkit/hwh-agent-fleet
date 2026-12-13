@@ -1,5 +1,5 @@
 // Package adapters defines the contract between runners and heterogeneous
-// coding agents (docs/adapters.md §2). Adapters never modify the agent and
+// coding agents (adapters.md §2). Adapters never modify the agent and
 // never read or copy its credentials.
 package adapters
 

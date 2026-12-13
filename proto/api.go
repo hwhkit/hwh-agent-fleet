@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// ===== Errors (docs/protocol.md Â§5.2) =====
+// ===== Errors (protocol.md §5.2) =====
 
 type ErrorCode string
 
@@ -62,7 +62,7 @@ type ErrorResponse struct {
 	Error APIError `json:"error"`
 }
 
-// ===== Sync feed (docs/protocol.md Â§5.3) =====
+// ===== Sync feed (protocol.md §5.3) =====
 
 type EntityType string
 

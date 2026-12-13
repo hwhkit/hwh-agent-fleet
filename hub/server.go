@@ -67,7 +67,7 @@ func (s *Server) Start(ctx context.Context) {
 	}()
 }
 
-// routes is the authoritative route table; it mirrors docs/protocol.md §5.1 and §7.
+// routes is the authoritative route table; it mirrors protocol.md §5.1 and §7.
 func (s *Server) routes() {
 	// Node plane
 	s.mux.HandleFunc("POST /v1/enroll", s.handleEnroll)

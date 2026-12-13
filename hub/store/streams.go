@@ -18,7 +18,7 @@ type SeqCommand struct {
 
 // OutstandingCommands returns every command with seq > afterSeq, in order.
 // Canceled / expired commands are replaced by noop so the stream stays
-// gap-free (docs/protocol.md §4.2).
+// gap-free (protocol.md §4.2).
 func (s *SQLite) OutstandingCommands(ctx context.Context, nodeID string, afterSeq uint64, limit int) ([]SeqCommand, error) {
 	if limit <= 0 {
 		limit = proto.OutboxBatchMax

@@ -7,7 +7,7 @@ import (
 )
 
 // VerifyAuthSignature checks hello.auth.sig against the node's enrolled public
-// key (both base64url, no padding). See docs/protocol.md §3.
+// key (both base64url, no padding). See protocol.md §3.
 func VerifyAuthSignature(pubKey, sig, nonce, nodeID string, hubTime time.Time) bool {
 	pk, err := base64.RawURLEncoding.DecodeString(pubKey)
 	if err != nil || len(pk) != ed25519.PublicKeySize {

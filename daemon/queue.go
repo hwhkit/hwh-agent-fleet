@@ -14,7 +14,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// Outbox: node->hub reliable event stream (docs/protocol.md §4.2).
+// Outbox: node->hub reliable event stream (protocol.md §4.2).
 // Events are fsync'ed to an append-only file before they are sent; the file
 // is compacted once everything in it has been acked.
 

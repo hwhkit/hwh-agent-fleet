@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// MsgType is Envelope.Type. See docs/protocol.md §4.1.
+// MsgType is Envelope.Type. See protocol.md §4.1.
 type MsgType string
 
 const (
@@ -77,7 +77,7 @@ var (
 )
 
 // Validate checks structural invariants. Unknown types are NOT an error:
-// receivers must ignore them (docs/protocol.md §1).
+// receivers must ignore them (protocol.md §1).
 func (e Envelope) Validate() error {
 	if e.V < ProtocolMin || e.V > ProtocolMax {
 		return fmt.Errorf("%w: %d", ErrBadVersion, e.V)

@@ -5,7 +5,7 @@
 //     transaction (txn.change).
 //   - Every state change goes through the proto state machines; node-reported
 //     session states that violate the table are applied anyway and audited as
-//     anomalies (docs/protocol.md §6).
+//     anomalies (protocol.md §6).
 package store
 
 import (

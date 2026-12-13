@@ -2,7 +2,7 @@ package proto
 
 // ---------------------------------------------------------------------------
 // Session — long-lived execution unit. Authority: hub for `pending` and
-// pre-delivery cancel; node for everything else (docs/protocol.md §6).
+// pre-delivery cancel; node for everything else (protocol.md §6).
 // ---------------------------------------------------------------------------
 
 type SessionState string

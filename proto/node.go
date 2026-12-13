@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// ===== Handshake (docs/protocol.md §3) =====
+// ===== Handshake (protocol.md §3) =====
 
 // AuthSigningPayload is the exact byte string signed by the node key.
 func AuthSigningPayload(nonce, nodeID string, hubTime time.Time) []byte {
@@ -61,7 +61,7 @@ const (
 	CloseProtocol   = 4002
 )
 
-// ===== Commands: hub -> node, reliable (docs/protocol.md §4.3) =====
+// ===== Commands: hub -> node, reliable (protocol.md §4.3) =====
 
 type CommandKind string
 
@@ -147,7 +147,7 @@ type NoopBody struct {
 	Reason string `json:"reason"`
 }
 
-// ===== Events: node -> hub, reliable (docs/protocol.md §4.4) =====
+// ===== Events: node -> hub, reliable (protocol.md §4.4) =====
 
 type EventKind string
 
@@ -289,7 +289,7 @@ type OutboxDroppedBody struct {
 	Count   int    `json:"count"`
 }
 
-// ===== RPC (online only, docs/protocol.md §4.5) =====
+// ===== RPC (online only, protocol.md §4.5) =====
 
 type RPCMethod string
 

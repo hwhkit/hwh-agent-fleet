@@ -1,5 +1,5 @@
 // Package runner implements the per-session host process
-// (docs/adapters.md §3). One runner per session, detached from the daemon's
+// (adapters.md §3). One runner per session, detached from the daemon's
 // process group so daemon restarts/upgrades never kill running work.
 //
 // The daemon and the runner share a session directory:

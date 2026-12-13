@@ -1,5 +1,5 @@
 // agent-fleet console (M1). Talks only to the documented hub API
-// (docs/protocol.md §5): snapshot + change stream for state, REST for actions.
+// (protocol.md §5): snapshot + change stream for state, REST for actions.
 // Everything rendered from the hub is escaped with esc().
 
 const $ = (sel, root = document) => root.querySelector(sel);

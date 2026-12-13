@@ -1,5 +1,5 @@
 // Package daemon is the node agent. It never listens on a network port and
-// never writes inside project directories (docs/architecture.md §6).
+// never writes inside project directories (architecture.md §6).
 package daemon
 
 import (
@@ -19,7 +19,7 @@ type Paths struct {
 	Data   string // worktrees/, upgrade staging
 }
 
-// DefaultPaths resolves per-OS user-level directories (docs/architecture.md §8).
+// DefaultPaths resolves per-OS user-level directories (architecture.md §8).
 //
 // AGENT_FLEET_HOME overrides everything with <home>/{config,state,data}; it is
 // meant for running several daemons on one machine (tests, demos).

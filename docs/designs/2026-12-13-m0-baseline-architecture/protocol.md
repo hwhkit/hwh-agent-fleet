@@ -1,3 +1,11 @@
+---
+title: agent-fleet 协议规范 v1（M0 标准基线）
+category: design
+date: 2026-12-13
+status: active
+milestone: M0
+---
+
 # 协议规范 v1
 
 Go 定义见 `proto/`。本规范中 **必须 / 应当 / 可以** 对应 RFC 2119 的 MUST / SHOULD / MAY。

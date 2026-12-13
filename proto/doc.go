@@ -1,12 +1,13 @@
 // Package proto is the single source of truth for agent-fleet: wire envelope,
 // node<->hub messages, GUI API types, domain entities, enums and state machines.
 //
-// Rules for changing this package (see docs/protocol.md §1):
+// Rules for changing this package (see active protocol.md §1 via docs/README.md):
 //   - New fields must be optional (omitempty) and ignorable by old peers.
 //   - New optional message types / enum values must be gated by a Capability.
 //   - Removing or re-purposing anything requires bumping ProtocolVersion.
 //   - State machine edits must be followed by `go run ./cmd/fsmdoc` so that
-//     docs/state-machines.md stays in sync (enforced by TestStateMachineDocsInSync).
+//     the latest docs/designs/YYYY-MM-DD-*/state-machines.md stays in sync
+//     (enforced by TestStateMachineDocsInSync).
 package proto
 
 // ProtocolVersion is the wire major version carried in every Envelope.V.

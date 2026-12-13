@@ -4,7 +4,7 @@
 
 零依赖的 HTML + ES 模块，通过 `go:embed` 打包进 `fleet-hub`，由 Hub 在 `/` 提供服务。构建时不需要 Node 工具链，Hub 依然是单个二进制。
 
-- **同步**：登录后先拉 `GET /v1/api/snapshot`，再用快照的 `hub_seq` 作为游标打开 `WSS /v1/api/stream?after=`。断线后指数退避重连，重连时从当前游标继续。
+- **同步**：登录后先拉 `GET /v1/api/snapshot`，再用快照的 `hub_seq` 作为游标打开 `WSS /v1/api/stream?after=`。断线后指数退避重连，重连时从当前游标继续（见当前生效 `protocol.md` §5.3，索引在 `docs/README.md`）。
 - **信息架构**：
   - 左侧：五层筛选（目标组 / 机器组 / 节点 / 智能体 / 项目），点击切换。
   - 主视图：注意力收件箱，分为待处理、异常、已完成、进行中四栏；分栏规则与 `proto.AttentionOf` 一致。
