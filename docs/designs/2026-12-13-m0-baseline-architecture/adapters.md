@@ -35,7 +35,15 @@ type Adapter interface {
     // Discover 列出本机已有的原生会话（被动观测）。不支持则返回 ErrUnsupported。
     Discover(ctx context.Context) ([]proto.ObservedSession, error)
 }
+
+// 可选（V0.5）：读取观测会话的对话内容。from 是字节偏移，只返回完整的行，
+// 最多 max 条，并返回下次继续的偏移。只读，与 Discover 相同。
+type Transcriber interface {
+    Transcript(ctx context.Context, nativeID string, from int64, max int) ([]proto.ObservedMessage, int64, error)
+}
 ```
+
+Claude 的 `Transcript` 读取 `<config>/projects/*/<session>.jsonl`：保留用户输入、助手文本和工具调用（工具名 + 最有代表性的一个参数），跳过工具结果、thinking 和 Claude Code 自己的 `<command-…>`/`<system-reminder>` 包装；单条文本截到 8000 字，单次最多约 384 KiB。
 
 `Capabilities`：`Resume`、`Interrupt`、`Approvals(none|native)`、`StructuredOutput`、`PlanUpdates`、`Usage`、`Observe`、`Interactive(PTY)`。
 Hub 依据节点上报的能力决定 GUI 上哪些按钮可用；节点收到不支持的指令必须 `rejected(unsupported)`。

@@ -93,6 +93,12 @@ erDiagram
 ### Approval
 `id, session_id, turn_id, tool, summary, detail, state, decided_by(user|policy|timeout), decided_at`
 
+### Operator（V0.5）
+`operators(username, password_hash, created_at, updated_at)`：控制台登录账号，密码用 PBKDF2-SHA256（60 万次迭代、16 字节随机盐）存储。登录令牌存在 `api_tokens`，名为 `user:<username>`，带 `expires_at`；长期操作员令牌的 `expires_at` 为空。
+
+### ObservedMessage（V0.5）
+`observed_messages(session_id, pos, role, tool, text, at)`，主键 `(session_id, pos)`：观测会话的对话行，`pos` 是该行在原生 transcript 中的字节偏移，重复上报被忽略；会话删除时级联删除。
+
 ### Change（同步流）
 `hub_seq(全局单调), entity(node|session|...), entity_id, op(upsert|delete), data(快照), ts`
 

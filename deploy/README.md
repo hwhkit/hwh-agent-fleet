@@ -1,4 +1,4 @@
-# deploy（V0.4）
+# deploy（V0.4 / V0.5）
 
 ## 构建发布包
 
@@ -24,6 +24,34 @@ VERSION=v0.4.0 deploy/build.sh   # 指定版本号
 3. 把 `Caddyfile` 里的 `fleet.example.com` 改成你的域名，`systemctl reload caddy`。
 4. 浏览器打开 `https://你的域名`，用操作员令牌登录。
 
+### 控制台账号（V0.5）
+
+```sh
+fleet-hub user -db /var/lib/fleet-hub/fleet-hub.db -name admin   # 新建账号或重置密码；密码从 FLEET_PASSWORD 或标准输入读取
+```
+
+也可以在服务环境里设置 `FLEET_ADMIN_USER` 和 `FLEET_ADMIN_PASSWORD`，Hub 启动时会创建或重置该账号。登录令牌 7 天过期；改密码会让该账号所有已登录的浏览器下线。
+
+### 没有域名时：Hub 内置 HTTPS（V0.5）
+
+```sh
+fleet-hub -listen 127.0.0.1:8080 -tls-listen :443 -tls-hosts 203.0.113.7 -public-url https://203.0.113.7
+```
+
+不给 `-tls-cert/-tls-key` 时，Hub 会在数据库旁的 `tls/` 目录生成一张自签证书（覆盖 `-tls-hosts` 里的 IP/域名），浏览器首次访问会提示证书不受信任，确认后即可，流量仍然加密。有域名时优先用 Caddy。
+
+和 Hub 同机的节点用 `--hub http://127.0.0.1:8080` 纳管，会一直走本机回环地址，不受自签证书影响。其他机器上的节点需要信任这张证书：Linux / macOS 可设置 `SSL_CERT_FILE` 指向它；Windows 节点建议改用有正式证书的域名。
+
+## Hub（Windows Server）
+
+[`windows/install-hub.ps1`](windows/install-hub.ps1) 在管理员 PowerShell 中运行：
+
+```powershell
+.\install-hub.ps1 -Exe .\fleet-hub.exe -PublicHost 203.0.113.7 -AdminUser admin
+```
+
+它会把 `fleet-hub.exe` 放到 `C:\ProgramData\agent-fleet\bin`，数据目录 `C:\ProgramData\agent-fleet\hub` 只允许 SYSTEM 和管理员访问；创建控制台账号；注册开机计划任务 `agent-fleet-hub`（以 SYSTEM 运行，失败每分钟重试）；在 Windows 防火墙放行 443；然后启动 Hub。云主机还要在云厂商的安全组里放行 TCP 443。脚本只用 `schtasks.exe` 和 `netsh`，不依赖 WMI。
+
 ## 节点（Linux / macOS / Windows）
 
 节点不需要管理员权限，以当前用户身份运行；Agent CLI 的登录状态也属于这个用户。
@@ -41,4 +69,4 @@ fleet-daemon uninstall          # 移除服务（正在运行的会话会自己�
 | macOS | `~/Library/LaunchAgents/dev.agentfleet.daemon.plist` | `AbandonProcessGroup`，runner 不随 daemon 退出 |
 | Windows | 计划任务 `agent-fleet-daemon`（登录时触发，隐藏窗口） | 失败后每分钟重试 |
 
-日志写在数据目录的 `daemon.log`（路径见 `fleet-daemon doctor`）。后台服务拿不到登录 shell 的 `PATH` 时，在 `policy.json` 里用 `extra_paths` 补上 Agent CLI 所在目录。
+日志写在数据目录的 `daemon.log`（路径见 `fleet-daemon doctor`）。Windows 上的计划任务用 `schtasks /XML` 注册，登录触发器写当前用户的 SID，不需要账号名解析。后台服务拿不到登录 shell 的 `PATH` 时，在 `policy.json` 里用 `extra_paths` 补上 Agent CLI 所在目录。

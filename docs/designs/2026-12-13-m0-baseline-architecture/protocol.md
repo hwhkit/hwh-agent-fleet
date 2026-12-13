@@ -153,7 +153,7 @@ sequenceDiagram
 | `command.completed` | `{result?}` | Command → `completed` |
 | `command.failed` | `{code, message}` | Command → `failed` |
 | `session.state` | `{state, prev, version, outcome?, reason?}` | 校验迁移后更新 Session（见 §6） |
-| `session.discovered` | `{native_session_id, agent_kind, workdir, title, updated_at}` | 按 `(node, agent_kind, native_session_id)` 建立/更新 `origin=observed` 会话（只读，`idle`）；挂到该节点上路径包含 `workdir` 的项目（最深匹配），没有时自动建一个以目录名命名、检出位置标记 `discovered` 的项目。节点开启观测（`daemon.json observe` / `run --observe` / `node.configure`）后每分钟扫描一次，只上报 mtime 变化的会话，跳过自己托管的会话 |
+| `session.discovered` | `{native_session_id, agent_kind, workdir, title, updated_at, messages?}` | 按 `(node, agent_kind, native_session_id)` 建立/更新 `origin=observed` 会话（只读，`idle`）；挂到该节点上路径包含 `workdir` 的项目（最深匹配），没有时自动建一个以目录名命名、检出位置标记 `discovered` 的项目。节点开启观测（`daemon.json observe` / `run --observe` / `node.configure`）后每 15 秒扫描一次，上报 mtime 变化或有新对话行的会话，跳过自己托管的会话。V0.5 起（能力 `evt.session_transcript`）可选字段 `messages[]` 携带自上次上报以来新增的对话行 `{offset, role, tool?, text, at?}`，每条事件最多 200 行；`offset` 是该行在原生 transcript 中的字节偏移，Hub 按 `(session, offset)` 去重，因此重发安全。`updated_at` 保持原生会话的最后活动时间 |
 | `turn.started` | `{turn_id, index}` | 新建 Turn |
 | `turn.completed` | `{turn_id, outcome, summary, native_session_id?, usage?}` | 结束 Turn，更新摘要、`unread=true` |
 | `session.message` | `{turn_id, role(user\|assistant\|tool\|system), text, tool?, truncated}` | 存档，用于详情抽屉 |
@@ -171,12 +171,14 @@ sequenceDiagram
 
 ## 5. GUI ↔ Hub API
 
-鉴权：`Authorization: Bearer <operator token>`，**令牌只能放在请求头，绝不出现在 URL 中**（V0.1，评审 U-03）。浏览器无法给 WebSocket 设置请求头，所以先 `POST /v1/api/ws-ticket` 换取 60 秒内有效、只能用一次的票据，再连 `/v1/api/stream?ticket=`；非浏览器客户端也可以直接在请求头带 Bearer。WebSocket 握手校验 `Origin` 必须与 `Host` 一致（不带 `Origin` 的非浏览器客户端放行）。创建类写操作（派发、追加指令、新建机器组/目标组/项目）支持 `Idempotency-Key`，24 小时内的重复请求直接返回首次的响应，并带上 `Idempotent-Replayed: true`。派发还可以用客户端预生成的 `dsp_` id 实现幂等。
+鉴权：`Authorization: Bearer <operator token>`。令牌有两种：部署时注册的长期操作员令牌（脚本用），以及 V0.5 起用账号密码 `POST /v1/api/login` 换取的登录令牌（7 天过期，`POST /v1/api/logout` 立即吊销，改密码会吊销该账号的全部登录令牌）。**令牌只能放在请求头，绝不出现在 URL 中**（V0.1，评审 U-03）。浏览器无法给 WebSocket 设置请求头，所以先 `POST /v1/api/ws-ticket` 换取 60 秒内有效、只能用一次的票据，再连 `/v1/api/stream?ticket=`；非浏览器客户端也可以直接在请求头带 Bearer。WebSocket 握手校验 `Origin` 必须与 `Host` 一致（不带 `Origin` 的非浏览器客户端放行）。创建类写操作（派发、追加指令、新建机器组/目标组/项目）支持 `Idempotency-Key`，24 小时内的重复请求直接返回首次的响应，并带上 `Idempotent-Replayed: true`。派发还可以用客户端预生成的 `dsp_` id 实现幂等。
 
 ### 5.1 资源
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| POST | `/v1/api/login` | V0.5：`{username, password}` → `{token, username, expires_at}`；无需鉴权，按来源 IP 每分钟 10 次限流（`429`），错误一律 `401` |
+| POST | `/v1/api/logout` | V0.5：吊销当前请求使用的令牌 |
 | GET | `/v1/api/snapshot` | 全量快照 + `hub_seq`（首次打开或游标过期时） |
 | GET | `/v1/api/sync?after=<hub_seq>&limit=500` | 增量变更流 `{changes[], next, has_more}`；游标早于保留窗口 → `410 cursor_expired` |
 | POST | `/v1/api/ws-ticket` | 签发一次性 WebSocket 票据 `{ticket, expires_at}`（60 秒） |
@@ -184,6 +186,7 @@ sequenceDiagram
 | GET | `/v1/api/nodes` `/nodes/{id}` `/machine-groups` `/goal-groups` `/projects` `/approvals`（待决） | 列表 / 详情 |
 | GET | `/v1/api/sessions?goal=&mgrp=&node=&agent=&project=&state=&attention=&unread=` | 多维筛选 |
 | GET | `/v1/api/sessions/{id}` `/sessions/{id}/turns` `/sessions/{id}/messages?turn=` | 详情 |
+| GET | `/v1/api/sessions/{id}/transcript?after=<offset>&limit=` | V0.5：观测会话的对话行 `[{offset, role, tool, text, at}]`，按 offset 升序，默认从头开始，最多 2000 行 |
 | GET | `/v1/api/inbox` | 按注意力分桶的计数与列表 |
 | POST | `/v1/api/dispatches` | 派发：`{id?, instruction, target, autonomy?, goal_group_id?, workdir_mode?, ttl_sec?}`。`ttl_sec` 省略表示一直等节点上线；过期后指令变为 `expired`，会话变为 `failed`。离线不算跳过原因；被跳过的节点（已隔离、未安装该 Agent、项目在该节点没有检出位置）在 `skipped[]` 中返回 |
 | POST | `/v1/api/dispatches/preview` | 派发预演（V0.2）：请求体同派发，不写库；返回 `{targets[{node_id,node_name,presence,workdir}], skipped[], autonomy, truncated}`，GUI 先预览再确认 |

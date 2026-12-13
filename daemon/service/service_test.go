@@ -34,9 +34,9 @@ func TestRender(t *testing.T) {
 	}
 
 	_, ps, _ := Render("windows", Spec{Exe: `C:\Program Files\fleet\fleet-daemon.exe`, Args: []string{"run"},
-		Env: []string{"AGENT_FLEET_HOME=C:\\Users\\me's\\fleet"}})
-	for _, want := range []string{"Register-ScheduledTask -TaskName 'agent-fleet-daemon'", "-AtLogOn",
-		"-WindowStyle Hidden", `fleet-daemon.exe''`, `me''''s`} {
+		Env: []string{"AGENT_FLEET_HOME=C:\\Users\\me's\\fleet"}, User: `HOST\me`})
+	for _, want := range []string{"<LogonTrigger>", `<UserId>HOST\me</UserId>`, "<RestartOnFailure>",
+		"-WindowStyle Hidden", `&amp; 'C:\Program Files\fleet\fleet-daemon.exe' 'run'`, `me''s`} {
 		if !strings.Contains(ps, want) {
 			t.Errorf("task script missing %q:\n%s", want, ps)
 		}

@@ -151,6 +151,9 @@ func TestEndToEnd(t *testing.T) {
 	if err := st.EnsureAPIToken(ctx, "admin", token); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.SetOperatorPassword(ctx, "ops", "correct horse 42"); err != nil { // V0.5
+		t.Fatal(err)
+	}
 	var h http.Handler
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
 	defer ts.Close()
@@ -189,6 +192,9 @@ func TestEndToEnd(t *testing.T) {
 		Workdir: filepath.Join(work, "sub"), Title: "local tinkering", UpdatedAt: obsAt}})
 	os.WriteFile(obsFile, ob, 0o600)
 	t.Setenv("AGENT_FLEET_FAKE_OBSERVED", obsFile)
+	// V0.5: and its conversation, synced incrementally.
+	trFile := filepath.Join(root, "native-local-1.transcript")
+	os.WriteFile(trFile, []byte("user: 看看构建为什么失败\nassistant: 缺少依赖，已补上\n"), 0o600)
 	var proj proto.Project
 	e.do("POST", "/v1/api/projects", proto.CreateProjectRequest{Name: "demo",
 		Locations: []proto.ProjectLocation{{NodeID: cfg.NodeID, Path: work}}}, &proj)
@@ -237,6 +243,18 @@ func TestEndToEnd(t *testing.T) {
 	if code := e.do("POST", "/v1/api/sessions/"+obs.ID+"/messages", proto.SendMessageRequest{Text: "x"}, nil); code != http.StatusConflict {
 		t.Fatalf("follow-up on observed session: want 409, got %d", code)
 	}
+	// V0.5: the observed conversation arrives, then grows without the
+	// session's mtime moving (the daemon tracks transcript offsets).
+	if tr := e.waitTranscript(obs.ID, 2); tr[0].Role != proto.RoleUser || tr[1].Text != "缺少依赖，已补上" {
+		t.Fatalf("observed transcript: %+v", tr)
+	}
+	f, _ := os.OpenFile(trFile, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("assistant: 测试也通过了\n")
+	f.Close()
+	if tr := e.waitTranscript(obs.ID, 3); tr[2].Text != "测试也通过了" {
+		t.Fatalf("observed transcript after append: %+v", tr)
+	}
+	checkLogin(t, e.url)
 	var nodeView proto.Node
 	e.do("GET", "/v1/api/nodes/"+cfg.NodeID, nil, &nodeView)
 	if nodeView.Presence != proto.PresenceOnline || len(nodeView.Agents) == 0 {
@@ -480,6 +498,68 @@ func (e *env) waitMessage(sessionID, sub string) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	e.t.Fatalf("session %s: no message containing %q", sessionID, sub)
+}
+
+func (e *env) waitTranscript(sessionID string, n int) []proto.ObservedMessage {
+	e.t.Helper()
+	var tr []proto.ObservedMessage
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		tr = nil
+		e.do("GET", "/v1/api/sessions/"+sessionID+"/transcript", nil, &tr)
+		if len(tr) >= n {
+			return tr
+		}
+	}
+	e.t.Fatalf("transcript of %s: want %d lines, have %+v", sessionID, n, tr)
+	return nil
+}
+
+// checkLogin covers V0.5 operator accounts: a wrong password is refused, the
+// right one yields a bearer token that works until logout revokes it.
+func checkLogin(t *testing.T, base string) {
+	t.Helper()
+	post := func(path, tok string, body any) (int, []byte) {
+		b, _ := json.Marshal(body)
+		req, _ := http.NewRequest("POST", base+path, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, out
+	}
+	get := func(tok string) int {
+		req, _ := http.NewRequest("GET", base+"/v1/api/snapshot", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code, _ := post("/v1/api/login", "", proto.LoginRequest{Username: "ops", Password: "wrong password"}); code != http.StatusUnauthorized {
+		t.Fatalf("bad password: want 401, got %d", code)
+	}
+	code, body := post("/v1/api/login", "", proto.LoginRequest{Username: "ops", Password: "correct horse 42"})
+	var lr proto.LoginResponse
+	if code != http.StatusOK || json.Unmarshal(body, &lr) != nil || lr.Token == "" {
+		t.Fatalf("login: %d %s", code, body)
+	}
+	if c := get(lr.Token); c != http.StatusOK {
+		t.Fatalf("snapshot with login token: %d", c)
+	}
+	if c, _ := post("/v1/api/logout", lr.Token, nil); c != http.StatusOK {
+		t.Fatalf("logout: %d", c)
+	}
+	if c := get(lr.Token); c != http.StatusUnauthorized {
+		t.Fatalf("token after logout: want 401, got %d", c)
+	}
 }
 
 func (e *env) waitObserved(native string) proto.Session {
