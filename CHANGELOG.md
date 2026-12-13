@@ -2,6 +2,20 @@
 
 版本按 `vX.Y.0-dev` → `vX.Y.0-test` → `vX.Y.0` 三段发版，规则见 [docs/README.md §二](docs/README.md)。
 
+## v0.2.0 — 百台批量与安全治理
+
+### 新增
+- `POST /v1/api/dispatches/preview`：派发前预演，列出将创建的会话、在线与离线排队的节点、被跳过的节点及原因。控制台派发改为「预览 → 确认」两步。
+- `POST /v1/api/dispatches/{id}/stop`：一键停止同一次派发的全部会话；会话抽屉新增「停止整批」。
+- 急停：`GET/POST /v1/api/emergency-stop`。启用后立即停止所有活跃托管会话，并拒绝新的派发与追加指令；控制台顶栏有急停按钮和警示横幅，状态经变更流实时同步。
+- `fleet-hub backup <file>`：在 Hub 运行中热备份数据库（`VACUUM INTO`）；`fleet-hub version`。
+- 节点 `policy.json` 新增 `env_deny`：runner 与 Agent 不继承匹配的环境变量（支持通配）。
+
+### 变更
+- `POST /v1/enroll` 按来源 IP 限流（默认每分钟 10 次，`-enroll-rate`），超出返回 `429` 与 `Retry-After`。
+- Hub 定期清理超过保留期的事件归档（`-retain-days`，默认 90 天）、24 小时前的幂等键和过期一周以上的纳管令牌；变更流不清理。
+- `/healthz` 返回 Hub 版本号。
+
 ## v0.1.0 — 闭环收口与加固
 
 在 M1 端到端闭环的基础上，收口 M0 架构评审中影响长期运行和安全的问题。
