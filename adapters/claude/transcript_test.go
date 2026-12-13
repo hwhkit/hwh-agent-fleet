@@ -57,3 +57,27 @@ func TestTranscript(t *testing.T) {
 		t.Fatalf("max: %+v", two)
 	}
 }
+
+func TestTranscriptSkipsUnchangedFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	proj := filepath.Join(dir, "projects", "p")
+	os.MkdirAll(proj, 0o755)
+	file := filepath.Join(proj, "sess-2.jsonl")
+	line := `{"type":"assistant","message":{"role":"assistant","content":"hi"}}` + "\n"
+	os.WriteFile(file, []byte(line), 0o600)
+	a := &Adapter{}
+	got, next, err := a.Transcript(context.Background(), "sess-2", 0, 10)
+	if err != nil || len(got) != 1 || next != int64(len(line)) {
+		t.Fatalf("first read: %+v %d %v", got, next, err)
+	}
+	// At end of file nothing is read; the offset stays.
+	if more, pos, err := a.Transcript(context.Background(), "sess-2", next, 10); err != nil || len(more) != 0 || pos != next {
+		t.Fatalf("at EOF: %+v %d %v", more, pos, err)
+	}
+	// A shorter file was rewritten: start over.
+	os.WriteFile(file, []byte(line[:10]), 0o600)
+	if _, pos, _ := a.Transcript(context.Background(), "sess-2", next, 10); pos != 0 {
+		t.Fatalf("rewritten file: pos %d", pos)
+	}
+}

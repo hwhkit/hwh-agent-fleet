@@ -65,8 +65,19 @@ func (nc *nodeConn) read(ctx context.Context, timeout time.Duration) (proto.Enve
 }
 
 func (s *Server) handleNodeConnect(w http.ResponseWriter, r *http.Request) {
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionContextTakeover})
+	select {
+	case s.handshakes <- struct{}{}:
+	default:
+		http.Error(w, "too many pending node handshakes", http.StatusServiceUnavailable)
+		return
+	}
+	s.conns.Add(1)
+	defer s.conns.Done()
+	// No context takeover: a takeover flate writer pins ~1.2 MB per
+	// connection for its whole life, before authentication too (V0.6).
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionNoContextTakeover})
 	if err != nil {
+		<-s.handshakes
 		return
 	}
 	ws.SetReadLimit(proto.MaxFrameBytes)
@@ -74,12 +85,15 @@ func (s *Server) handleNodeConnect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	auth, err := nc.handshake(ctx, r.Header.Get("X-Fleet-Node"))
+	<-s.handshakes
 	if err != nil {
 		s.log.Warn("node handshake failed", "remote", r.RemoteAddr, "err", err)
+		ws.CloseNow()
 		return
 	}
 	if old := s.register(nc); old != nil {
-		old.ws.Close(proto.CloseSuperseded, "superseded by a newer connection")
+		// A dead peer never answers the close handshake; don't block on it.
+		go old.ws.Close(proto.CloseSuperseded, "superseded by a newer connection")
 	}
 	s.log.Info("node connected", "node", nc.nodeID, "daemon", auth.DaemonVersion, "last_cseq", auth.LastCseq)
 

@@ -124,7 +124,7 @@ func (d *Daemon) connectOnce(ctx context.Context) (time.Duration, error) {
 	if err := l.send(ctx, proto.MsgHelloAuth, 0, 0, proto.HelloAuth{
 		NodeID: d.cfg.NodeID, Signature: d.id.SignChallenge(ch.Nonce, d.cfg.NodeID, ch.HubTime),
 		DaemonVersion: d.opts.Version, Proto: proto.ProtocolVersion, Capabilities: d.capabilities(),
-		LastCseq: d.inbox.LastCseq(), Inventory: d.inventory(ctx)}); err != nil {
+		LastCseq: d.inbox.LastCseq(), Inventory: d.inventory()}); err != nil {
 		return 0, err
 	}
 	env, err = l.read(ctx, proto.HandshakeTimeoutSec*time.Second)
@@ -216,20 +216,36 @@ func (l *link) readLoop(ctx context.Context) error {
 	}
 }
 
+// RetransmitAfter is how long the hub may go without acknowledging anything
+// new while events are outstanding before the unacked tail is re-sent.
+var RetransmitAfter = 10 * time.Second
+
+// retransmitDue: re-send only when events are outstanding and the hub's ack
+// has not advanced for the whole interval (a slow but progressing hub must
+// not trigger a storm of duplicates).
+func retransmitDue(acked, sent uint64, lastProgress, now time.Time, interval time.Duration) bool {
+	return acked < sent && now.Sub(lastProgress) >= interval
+}
+
 func (l *link) writeLoop(ctx context.Context, resume uint64) error {
 	d := l.d
 	sent := resume
-	lastSend := time.Now()
+	lastAcked := d.outbox.Acked()
+	lastProgress := time.Now() // last ack advance, or when the window opened
 	ping := time.NewTicker(d.heartbeat)
 	defer ping.Stop()
-	retx := time.NewTicker(5 * time.Second)
+	retx := time.NewTicker(RetransmitAfter / 2)
 	defer retx.Stop()
 	flush := func() error {
-		for _, r := range d.outbox.After(sent) {
+		recs := d.outbox.After(sent)
+		if len(recs) > 0 && d.outbox.Acked() >= sent {
+			lastProgress = time.Now() // nothing was outstanding: the clock starts now
+		}
+		for _, r := range recs {
 			if err := l.send(ctx, proto.MsgEvt, r.Seq, d.inbox.LastCseq(), r.Payload); err != nil {
 				return err
 			}
-			sent, lastSend = r.Seq, time.Now()
+			sent = r.Seq
 		}
 		return nil
 	}
@@ -244,8 +260,14 @@ func (l *link) writeLoop(ctx context.Context, resume uint64) error {
 			return ctx.Err()
 		case <-d.outbox.notify:
 		case <-retx.C:
-			if acked := d.outbox.Acked(); acked < sent && time.Since(lastSend) > 5*time.Second {
-				sent = acked // hub has not acked: retransmit
+			now := time.Now()
+			acked := d.outbox.Acked()
+			if acked != lastAcked {
+				lastAcked, lastProgress = acked, now
+			}
+			if retransmitDue(acked, sent, lastProgress, now, RetransmitAfter) {
+				d.log.Warn("hub ack stalled; retransmitting", "acked", acked, "sent", sent)
+				sent, lastProgress = acked, now
 			}
 		case <-ping.C:
 			if err := l.send(ctx, proto.MsgPing, 0, d.inbox.LastCseq(), nil); err != nil {

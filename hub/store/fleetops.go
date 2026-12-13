@@ -214,34 +214,53 @@ type PruneResult struct {
 	Events          int64
 	IdempotencyKeys int64
 	EnrollTokens    int64
+	APITokens       int64
 }
 
-// Prune deletes archived events older than eventsBefore, idempotency keys
-// older than 24h and enroll tokens that expired more than a week ago. The
-// change feed is left alone: GUIs rely on it as their cursor.
+// pruneBatch bounds how long one prune statement holds the (single)
+// connection, so the API and node gateway keep running during a large
+// first prune (V0.6).
+const pruneBatch = 5000
+
+// Prune deletes archived events older than eventsBefore (skipped when it is
+// zero), idempotency keys older than 24h, enroll tokens that expired more
+// than a week ago, and revoked or expired API/login tokens. The change feed
+// is left alone: GUIs rely on it as their cursor. None of these rows are
+// GUI-visible entities, so no change rows are written.
 func (s *SQLite) Prune(ctx context.Context, eventsBefore time.Time) (PruneResult, error) {
 	var r PruneResult
-	err := s.tx(ctx, func(t *txn) error {
-		res, err := t.exec(`DELETE FROM events WHERE at < ?`, eventsBefore.UTC().Format(time.RFC3339Nano))
-		if err != nil {
-			return err
+	if !eventsBefore.IsZero() {
+		cut := eventsBefore.UTC().Format(time.RFC3339Nano)
+		for {
+			res, err := s.db.ExecContext(ctx, `DELETE FROM events WHERE rowid IN
+				(SELECT rowid FROM events WHERE at < ? LIMIT ?)`, cut, pruneBatch)
+			if err != nil {
+				return r, err
+			}
+			n, _ := res.RowsAffected()
+			r.Events += n
+			if n < pruneBatch || ctx.Err() != nil {
+				break
+			}
 		}
-		r.Events, _ = res.RowsAffected()
-		res, err = t.exec(`DELETE FROM idempotency_keys WHERE created_at < ?`,
-			time.Now().Add(-24*time.Hour).UTC().Format(time.RFC3339Nano))
+	}
+	day := time.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339Nano)
+	for _, q := range []struct {
+		sql  string
+		arg  string
+		into *int64
+	}{
+		{`DELETE FROM idempotency_keys WHERE created_at < ?`, day, &r.IdempotencyKeys},
+		{`DELETE FROM enroll_tokens WHERE expires_at < ?`, time.Now().Add(-7 * 24 * time.Hour).UTC().Format(time.RFC3339Nano), &r.EnrollTokens},
+		{`DELETE FROM api_tokens WHERE revoked = 1 OR (expires_at IS NOT NULL AND expires_at < ?)`, day, &r.APITokens},
+	} {
+		res, err := s.db.ExecContext(ctx, q.sql, q.arg)
 		if err != nil {
-			return err
+			return r, err
 		}
-		r.IdempotencyKeys, _ = res.RowsAffected()
-		res, err = t.exec(`DELETE FROM enroll_tokens WHERE expires_at < ?`,
-			time.Now().Add(-7*24*time.Hour).UTC().Format(time.RFC3339Nano))
-		if err != nil {
-			return err
-		}
-		r.EnrollTokens, _ = res.RowsAffected()
-		return nil
-	})
-	return r, err
+		*q.into, _ = res.RowsAffected()
+	}
+	return r, nil
 }
 
 // Backup writes a consistent copy of the live database to path using

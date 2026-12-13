@@ -79,10 +79,30 @@ func TestObserveSession(t *testing.T) {
 			}
 		}
 	}
+	// Transcript: the first page is the newest lines, later pages follow on.
+	sess := list[0]
+	if err := st.tx(ctx, func(tx *txn) error {
+		var msgs []proto.ObservedMessage
+		for i := 0; i < 5; i++ {
+			msgs = append(msgs, proto.ObservedMessage{Offset: int64(i * 10), Role: "user", Text: "m"})
+		}
+		return tx.observedMessages(sess.ID, msgs)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tail, err := st.ObservedTranscript(ctx, sess.ID, -1, 2)
+	if err != nil || len(tail) != 2 || tail[0].Offset != 30 || tail[1].Offset != 40 {
+		t.Fatalf("newest page: %+v %v", tail, err)
+	}
+	next, _ := st.ObservedTranscript(ctx, sess.ID, 20, 10)
+	if len(next) != 2 || next[0].Offset != 30 {
+		t.Fatalf("incremental page: %+v", next)
+	}
 }
 
 func (s *SQLite) tx2project(ctx context.Context, id string) (proto.Project, error) {
 	var p proto.Project
 	err := s.tx(ctx, func(t *txn) (err error) { p, err = t.project(id); return })
 	return p, err
+
 }

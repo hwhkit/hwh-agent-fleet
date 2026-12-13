@@ -366,6 +366,22 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("resumed: %+v", got)
 	}
 
+	// 10b. Runner killed while the daemon keeps running (V0.6): the daemon
+	// notices the exit and reports lost right away, without a restart.
+	e.do("POST", "/v1/api/sessions/"+s3.ID+"/messages", proto.SendMessageRequest{Text: "sleep long"}, &turn)
+	e.waitState(s3.ID, proto.SessionRunning)
+	if meta, err = runner.ReadMeta(np.Session(s3.ID)); err != nil || meta.PID == 0 {
+		t.Fatalf("meta: %+v %v", meta, err)
+	}
+	if p, err := os.FindProcess(meta.PID); err == nil {
+		_ = p.Kill()
+	}
+	if got = e.waitState(s3.ID, proto.SessionLost); !strings.Contains(got.Summary, "unexpectedly") {
+		t.Fatalf("lost summary after live crash: %q", got.Summary)
+	}
+	e.do("POST", "/v1/api/sessions/"+s3.ID+"/resume", nil, &proto.Session{})
+	e.waitState(s3.ID, proto.SessionIdle)
+
 	// 11. Cancel before delivery: stop a pending session while the node is down.
 	n.stop(t)
 	e.waitPresence(cfg.NodeID, proto.PresenceOffline)
@@ -514,8 +530,8 @@ func (e *env) waitTranscript(sessionID string, n int) []proto.ObservedMessage {
 	return nil
 }
 
-// checkLogin covers V0.5 operator accounts: a wrong password is refused, the
-// right one yields a bearer token that works until logout revokes it.
+// checkLogin covers operator accounts (SCRAM since V0.6): a wrong password
+// is refused, a proof cannot be replayed, the right one yields a bearer token that works until logout revokes it.
 func checkLogin(t *testing.T, base string) {
 	t.Helper()
 	post := func(path, tok string, body any) (int, []byte) {
@@ -543,13 +559,36 @@ func checkLogin(t *testing.T, base string) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	if code, _ := post("/v1/api/login", "", proto.LoginRequest{Username: "ops", Password: "wrong password"}); code != http.StatusUnauthorized {
+	// SCRAM: the password itself is never sent (V0.6).
+	login := func(user, pw string) (int, proto.LoginResponse, []byte, proto.LoginRequest) {
+		code, body := post("/v1/api/login/challenge", "", proto.LoginChallengeRequest{Username: user, ClientNonce: "e2e-client-nonce-0001"})
+		var ch proto.LoginChallenge
+		if code != http.StatusOK || json.Unmarshal(body, &ch) != nil || ch.Mechanism != proto.ScramMechanism {
+			t.Fatalf("challenge: %d %s", code, body)
+		}
+		proof, sig, err := proto.ScramProve(user, pw, ch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := proto.LoginRequest{Username: user, ChallengeID: ch.ChallengeID, ClientProof: proto.ScramB64.EncodeToString(proof)}
+		code, body = post("/v1/api/login", "", req)
+		var lr proto.LoginResponse
+		json.Unmarshal(body, &lr)
+		return code, lr, sig, req
+	}
+	if code, _, _, _ := login("ops", "wrong password"); code != http.StatusUnauthorized {
 		t.Fatalf("bad password: want 401, got %d", code)
 	}
-	code, body := post("/v1/api/login", "", proto.LoginRequest{Username: "ops", Password: "correct horse 42"})
-	var lr proto.LoginResponse
-	if code != http.StatusOK || json.Unmarshal(body, &lr) != nil || lr.Token == "" {
-		t.Fatalf("login: %d %s", code, body)
+	if code, _, _, _ := login("nobody", "correct horse 42"); code != http.StatusUnauthorized {
+		t.Fatalf("unknown user: want 401, got %d", code)
+	}
+	code, lr, sig, req := login("ops", "correct horse 42")
+	if code != http.StatusOK || lr.Token == "" || lr.ServerSignature != proto.ScramB64.EncodeToString(sig) {
+		t.Fatalf("login: %d %+v", code, lr)
+	}
+	// A captured proof cannot be replayed: challenges are single use.
+	if c, _ := post("/v1/api/login", "", req); c != http.StatusUnauthorized {
+		t.Fatalf("replayed proof: want 401, got %d", c)
 	}
 	if c := get(lr.Token); c != http.StatusOK {
 		t.Fatalf("snapshot with login token: %d", c)

@@ -155,13 +155,18 @@ func (t *txn) observedMessages(sessionID string, msgs []proto.ObservedMessage) e
 }
 
 // ObservedTranscript returns an observed session's conversation lines after
-// the given offset, oldest first.
+// the given offset, oldest first. With after < 0 it returns the newest
+// limit lines, so long conversations open at their end (V0.6).
 func (s *SQLite) ObservedTranscript(ctx context.Context, sessionID string, after int64, limit int) ([]proto.ObservedMessage, error) {
 	if limit <= 0 || limit > 2000 {
 		limit = 2000
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT pos, role, tool, text, at FROM observed_messages
-		WHERE session_id = ? AND pos > ? ORDER BY pos LIMIT ?`, sessionID, after, limit)
+	q := `SELECT pos, role, tool, text, at FROM observed_messages WHERE session_id = ? AND pos > ? ORDER BY pos LIMIT ?`
+	if after < 0 {
+		q = `SELECT * FROM (SELECT pos, role, tool, text, at FROM observed_messages WHERE session_id = ? AND pos > ?
+			ORDER BY pos DESC LIMIT ?) ORDER BY pos`
+	}
+	rows, err := s.db.QueryContext(ctx, q, sessionID, after, limit)
 	if err != nil {
 		return nil, err
 	}

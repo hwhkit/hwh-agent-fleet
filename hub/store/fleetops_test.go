@@ -54,4 +54,40 @@ func TestBackupAndPrune(t *testing.T) {
 	if _, _, ok := st.GetIdempotent(ctx, "new"); !ok {
 		t.Fatal("recent idempotency key was pruned")
 	}
+	// Revoked and expired tokens go; the live admin token stays.
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO api_tokens(id, name, token_sha256, created_at, revoked, expires_at) VALUES
+		('t1', 'user:x', 'h1', ?, 1, NULL), ('t2', 'user:y', 'h2', ?, 0, '2000-01-01T00:00:00Z')`, now(), now()); err != nil {
+		t.Fatal(err)
+	}
+	if r, err = st.Prune(ctx, time.Time{}); err != nil || r.APITokens != 2 || r.Events != 0 {
+		t.Fatalf("token prune: %+v %v", r, err)
+	}
+	if _, ok := st.CheckAPIToken(ctx, "tok"); !ok {
+		t.Fatal("live admin token was pruned")
+	}
+}
+
+// A hub restart must not leave nodes looking online (V0.6).
+func TestResetPresence(t *testing.T) {
+	ctx := context.Background()
+	st, err := OpenSQLite(ctx, filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id := proto.NewID(proto.PrefixNode)
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO nodes(id, name, hostname, os, arch, public_key, admin_state, enrolled_at, presence)
+		VALUES (?, 'n', 'n', 'linux', 'amd64', 'k', 'active', ?, 'online')`, id, now()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.ResetPresence(ctx); err != nil || n != 1 {
+		t.Fatalf("reset: %d %v", n, err)
+	}
+	var p string
+	var changes int
+	st.db.QueryRowContext(ctx, `SELECT presence FROM nodes WHERE id = ?`, id).Scan(&p)
+	st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM changes WHERE entity_id = ?`, id).Scan(&changes)
+	if p != string(proto.PresenceOffline) || changes != 1 {
+		t.Fatalf("presence %q, change rows %d", p, changes)
+	}
 }

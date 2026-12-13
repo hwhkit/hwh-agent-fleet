@@ -18,7 +18,6 @@
 package claude
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -115,6 +114,10 @@ func approvalWindow(spec adapters.TurnSpec) time.Duration {
 	return 5 * time.Minute
 }
 
+// waitDelay bounds how long Wait waits for I/O after the process exits or
+// the turn is canceled.
+const waitDelay = 10 * time.Second
+
 func (*Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapters.EventSink, ctl <-chan adapters.Control) (adapters.TurnResult, error) {
 	path, err := exec.LookPath("claude")
 	if err != nil {
@@ -185,6 +188,7 @@ func runProcess(ctx context.Context, path string, spec adapters.TurnSpec, args [
 	cmd.Dir = spec.Workdir
 	cmd.Env = append(os.Environ(), spec.Env...)
 	cmd.Stdin = strings.NewReader(prompt)
+	cmd.WaitDelay = waitDelay // a grandchild holding the pipes cannot hang Wait
 	proc.Prepare(cmd, true)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -206,6 +210,7 @@ func runProcess(ctx context.Context, path string, spec adapters.TurnSpec, args [
 	p := newParser(spec.TurnID, sink)
 	p.native = args[slicesIndex(args, "--session-id", "--resume")+1]
 	_ = p.consume(stdout)
+	_, _ = io.Copy(io.Discard, stdout) // never leave claude blocked on a full pipe
 	waitErr := cmd.Wait()
 
 	res := p.result()
@@ -302,13 +307,12 @@ type streamLine struct {
 	} `json:"usage"`
 }
 
+// maxLine bounds one stream-json line; longer lines (huge tool output) are
+// skipped instead of ending the turn.
+const maxLine = 16 << 20
+
 func (p *parser) consume(r io.Reader) error {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 16<<20)
-	for sc.Scan() {
-		p.line(sc.Bytes())
-	}
-	return sc.Err()
+	return adapters.ReadLines(r, maxLine, p.line, nil)
 }
 
 func (p *parser) line(b []byte) {

@@ -47,6 +47,7 @@ type Daemon struct {
 	heartbeat time.Duration
 	cmdWake   chan struct{}
 	observe   atomic.Bool
+	inv       atomic.Pointer[proto.InventoryBody] // cached; sent in hello.auth
 }
 
 // New loads an enrolled daemon's state from disk.
@@ -95,6 +96,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if err := d.sm.reconcile(); err != nil {
 		d.log.Error("reconcile sessions", "err", err)
 	}
+	// Agent detection runs `<agent> --version`, which can be slow; do it once
+	// here and refresh in the background so the handshake never waits on it.
+	d.inv.Store(d.detectInventory(ctx))
+	go d.inventoryLoop(ctx)
 	go d.commandLoop(ctx)
 	go d.observeLoop(ctx)
 	err := d.connLoop(ctx)
@@ -131,25 +136,70 @@ func (d *Daemon) commandLoop(ctx context.Context) {
 	}
 }
 
-// emit appends an event to the outbox.
+// emit appends an event to the outbox, logging failures.
 func (d *Daemon) emit(kind proto.EventKind, sessionID, commandID string, body any) {
-	ev, err := proto.NewEvent(kind, sessionID, commandID, body)
-	if err == nil {
-		_, err = d.outbox.Append(ev)
-	}
-	if err != nil {
+	if err := d.emitErr(kind, sessionID, commandID, body); err != nil {
 		d.log.Error("emit event", "kind", kind, "err", err)
 	}
+}
+
+// emitErr appends an event to the outbox and reports whether it was stored.
+func (d *Daemon) emitErr(kind proto.EventKind, sessionID, commandID string, body any) error {
+	ev, err := proto.NewEvent(kind, sessionID, commandID, body)
+	if err != nil {
+		return err
+	}
+	_, err = d.outbox.Append(ev)
+	return err
 }
 
 func (d *Daemon) capabilities() []proto.Capability {
 	return []proto.Capability{proto.CapGitSummary, proto.CapObserveSessions, proto.CapObserveTranscript}
 }
 
-func (d *Daemon) inventory(ctx context.Context) *proto.InventoryBody {
+// InventoryRefresh is how often agent detection is re-run in the background.
+var InventoryRefresh = 10 * time.Minute
+
+// inventory returns the cached inventory (never blocks on agent detection).
+func (d *Daemon) inventory() *proto.InventoryBody {
+	if inv := d.inv.Load(); inv != nil {
+		return inv
+	}
+	return d.baseInventory()
+}
+
+func (d *Daemon) baseInventory() *proto.InventoryBody {
 	host, _ := os.Hostname()
-	inv := &proto.InventoryBody{OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: host,
+	return &proto.InventoryBody{OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: host,
 		Agents: []proto.AgentInstall{}, Resources: &proto.Resources{CPUs: runtime.NumCPU()}}
+}
+
+// inventoryLoop re-detects agents periodically and reports changes as
+// node.inventory (the hub also gets the cached value on every handshake).
+func (d *Daemon) inventoryLoop(ctx context.Context) {
+	t := time.NewTicker(InventoryRefresh)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		inv := d.detectInventory(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		old := d.inv.Swap(inv)
+		ob, _ := json.Marshal(old)
+		nb, _ := json.Marshal(inv)
+		if !bytes.Equal(ob, nb) {
+			d.emit(proto.EvtNodeInventory, "", "", inv)
+		}
+	}
+}
+
+func (d *Daemon) detectInventory(ctx context.Context) *proto.InventoryBody {
+	inv := d.baseInventory()
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	for _, a := range adapters.All() {

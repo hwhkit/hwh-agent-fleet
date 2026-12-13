@@ -43,11 +43,14 @@ type SQLite struct {
 
 // OpenSQLite opens (and migrates) the database at path.
 func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1) // single writer; transactions serialize
+	// One connection: SQLite has a single writer and transactions serialize.
+	// synchronous=NORMAL is durable across process crashes under WAL and
+	// avoids an fsync per commit (V0.6).
+	db.SetMaxOpenConns(1)
 	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
@@ -55,6 +58,10 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 	if err := migrate(ctx, db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	if err := upgradeOperatorHashes(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade operator hashes: %w", err)
 	}
 	var n int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_version`).Scan(&n); err != nil {

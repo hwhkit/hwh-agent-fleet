@@ -455,6 +455,10 @@ func (t *txn) sessionAction(sessionID, action, actor string) (proto.Session, err
 		}
 		if action == "read" {
 			sess.Unread = false
+			if sess.Origin != proto.OriginManaged {
+				// Keep the native activity time: reading is not activity.
+				return t.saveSessionAt(&sess, sess.UpdatedAt)
+			}
 			return t.saveSession(&sess)
 		}
 		if sess.Origin != proto.OriginManaged {
@@ -564,7 +568,9 @@ func (s *SQLite) ListSessions(ctx context.Context, f proto.SessionFilter) ([]pro
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
-	q += " ORDER BY updated_at DESC LIMIT 1000"
+	// Managed sessions first so a flood of observed ones never pushes
+	// live work out of the window (V0.6).
+	q += " ORDER BY origin = 'managed' DESC, updated_at DESC LIMIT 2000"
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err

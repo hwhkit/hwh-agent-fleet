@@ -171,13 +171,14 @@ sequenceDiagram
 
 ## 5. GUI ↔ Hub API
 
-鉴权：`Authorization: Bearer <operator token>`。令牌有两种：部署时注册的长期操作员令牌（脚本用），以及 V0.5 起用账号密码 `POST /v1/api/login` 换取的登录令牌（7 天过期，`POST /v1/api/logout` 立即吊销，改密码会吊销该账号的全部登录令牌）。**令牌只能放在请求头，绝不出现在 URL 中**（V0.1，评审 U-03）。浏览器无法给 WebSocket 设置请求头，所以先 `POST /v1/api/ws-ticket` 换取 60 秒内有效、只能用一次的票据，再连 `/v1/api/stream?ticket=`；非浏览器客户端也可以直接在请求头带 Bearer。WebSocket 握手校验 `Origin` 必须与 `Host` 一致（不带 `Origin` 的非浏览器客户端放行）。创建类写操作（派发、追加指令、新建机器组/目标组/项目）支持 `Idempotency-Key`，24 小时内的重复请求直接返回首次的响应，并带上 `Idempotent-Replayed: true`。派发还可以用客户端预生成的 `dsp_` id 实现幂等。
+鉴权：`Authorization: Bearer <operator token>`。令牌有两种：部署时注册的长期操作员令牌（脚本用），以及用账号密码登录换取的登录令牌（7 天过期，`POST /v1/api/logout` 立即吊销，改密码会吊销该账号的全部登录令牌）。V0.6 起登录走 **SCRAM-SHA-256**（RFC 5802 / 7677，承载在 JSON 上，实现见 `proto/scram.go`）：浏览器用 PBKDF2-HMAC-SHA256 在本地把密码算成一次性证明，**密码本身不经过网络、Hub 也不保存**；Hub 只存 `(salt, iterations, StoredKey, ServerKey)`，库被盗也不能直接登录；质询单次有效、60 秒过期，截获的请求无法重放；Hub 回传 `server_signature`，浏览器校验后才接受令牌（双向认证）。SCRAM 保护的是密码，令牌仍靠 TLS 保护，所以对外必须走 HTTPS。V0.5 存的 PBKDF2 哈希在 Hub 启动时原地转换为 SCRAM 校验值，原密码继续有效。**令牌只能放在请求头，绝不出现在 URL 中**（V0.1，评审 U-03）。浏览器无法给 WebSocket 设置请求头，所以先 `POST /v1/api/ws-ticket` 换取 60 秒内有效、只能用一次的票据，再连 `/v1/api/stream?ticket=`；非浏览器客户端也可以直接在请求头带 Bearer。WebSocket 握手校验 `Origin` 必须与 `Host` 一致（不带 `Origin` 的非浏览器客户端放行）。创建类写操作（派发、追加指令、新建机器组/目标组/项目）支持 `Idempotency-Key`，24 小时内的重复请求直接返回首次的响应，并带上 `Idempotent-Replayed: true`。派发还可以用客户端预生成的 `dsp_` id 实现幂等。
 
 ### 5.1 资源
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/v1/api/login` | V0.5：`{username, password}` → `{token, username, expires_at}`；无需鉴权，按来源 IP 每分钟 10 次限流（`429`），错误一律 `401` |
+| POST | `/v1/api/login/challenge` | V0.6：`{username, client_nonce}` → `{mechanism, challenge_id, nonce, salt, iterations, expires_at}`；未知账号也返回同样形态的质询（不暴露账号是否存在） |
+| POST | `/v1/api/login` | V0.6：`{username, challenge_id, client_proof}` → `{token, username, expires_at, server_signature}`；两个登录接口都无需鉴权，共用按来源 IP 每分钟 20 次限流（`429`），错误一律 `401`。V0.5 的 `{username, password}` 明文形式已移除 |
 | POST | `/v1/api/logout` | V0.5：吊销当前请求使用的令牌 |
 | GET | `/v1/api/snapshot` | 全量快照 + `hub_seq`（首次打开或游标过期时） |
 | GET | `/v1/api/sync?after=<hub_seq>&limit=500` | 增量变更流 `{changes[], next, has_more}`；游标早于保留窗口 → `410 cursor_expired` |

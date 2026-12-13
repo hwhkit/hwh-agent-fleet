@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"agentfleet/daemon/runner"
 	"agentfleet/proto"
@@ -16,25 +17,51 @@ import (
 // ---------------------------------------------------------------------------
 // Outbox: node->hub reliable event stream (protocol.md §4.2).
 // Events are fsync'ed to an append-only file before they are sent; the file
-// is compacted once everything in it has been acked.
+// is compacted once the acked prefix dominates it.
 
 type outRec struct {
 	Seq     uint64             `json:"seq"`
 	Payload proto.EventPayload `json:"p"`
+	size    int64              // bytes on disk, newline included
 }
 
 type outboxState struct {
 	Acked uint64 `json:"acked"`
 }
 
+// Pending caps (review: unbounded outbox). Managed-session events are always
+// accepted; best-effort producers (the observer) check Full before emitting.
+var (
+	MaxPendingRecords       = 5000
+	MaxPendingBytes   int64 = 64 << 20
+)
+
+// ackPersistEvery coalesces state.json writes. Records are deduplicated by
+// seq on the hub, so a slightly stale acked value after a crash is harmless.
+var ackPersistEvery = time.Second
+
+// compactMinBytes is the acked-prefix size from which the log is rewritten
+// (when that prefix is also more than half of the file).
+var compactMinBytes int64 = 1 << 20
+
+// errEventTooLarge marks an event that can never fit in one frame.
+var errEventTooLarge = errors.New("event too large for one frame")
+
 type Outbox struct {
-	mu      sync.Mutex
-	dir     string
-	f       *os.File
-	recs    []outRec // unacked, ascending
-	nextSeq uint64
-	acked   uint64
-	notify  chan struct{}
+	mu           sync.Mutex
+	dir          string
+	f            *os.File
+	recs         []outRec // unacked, ascending
+	pendingBytes int64    // sum of recs[i].size
+	fileBytes    int64    // current size of events.jsonl
+	nextSeq      uint64
+	acked        uint64
+	notify       chan struct{}
+
+	persisted   uint64 // acked value last written to state.json
+	lastPersist time.Time
+	flushTimer  *time.Timer
+	closed      bool
 }
 
 func OpenOutbox(dir string) (*Outbox, error) {
@@ -43,10 +70,10 @@ func OpenOutbox(dir string) (*Outbox, error) {
 	}
 	o := &Outbox{dir: dir, notify: make(chan struct{}, 1)}
 	var st outboxState
-	if err := runner.ReadJSON(filepath.Join(dir, "state.json"), &st); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := runner.ReadJSON(o.statePath(), &st); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	o.acked = st.Acked
+	o.acked, o.persisted = st.Acked, st.Acked
 	max := st.Acked
 	if f, err := os.Open(o.logPath()); err == nil {
 		sc := bufio.NewScanner(f)
@@ -60,6 +87,7 @@ func OpenOutbox(dir string) (*Outbox, error) {
 				max = r.Seq
 			}
 			if r.Seq > o.acked {
+				r.size = int64(len(sc.Bytes())) + 1
 				o.recs = append(o.recs, r)
 			}
 		}
@@ -72,7 +100,8 @@ func OpenOutbox(dir string) (*Outbox, error) {
 	return o, nil
 }
 
-func (o *Outbox) logPath() string { return filepath.Join(o.dir, "events.jsonl") }
+func (o *Outbox) logPath() string   { return filepath.Join(o.dir, "events.jsonl") }
+func (o *Outbox) statePath() string { return filepath.Join(o.dir, "state.json") }
 
 // rewrite compacts the log to the unacked records. Caller holds mu (or init).
 func (o *Outbox) rewrite() error {
@@ -85,9 +114,12 @@ func (o *Outbox) rewrite() error {
 		return err
 	}
 	w := bufio.NewWriter(f)
-	for _, r := range o.recs {
+	var total int64
+	for i, r := range o.recs {
 		b, _ := json.Marshal(r)
 		w.Write(append(b, '\n'))
+		o.recs[i].size = int64(len(b)) + 1
+		total += o.recs[i].size
 	}
 	if err := w.Flush(); err != nil {
 		f.Close()
@@ -98,11 +130,14 @@ func (o *Outbox) rewrite() error {
 	if err := os.Rename(tmp, o.logPath()); err != nil {
 		return err
 	}
+	o.pendingBytes, o.fileBytes = total, total
 	o.f, err = os.OpenFile(o.logPath(), os.O_APPEND|os.O_WRONLY, 0o600)
 	return err
 }
 
-// Append durably stores an event and assigns its eseq.
+// Append durably stores an event and assigns its eseq. It is never refused
+// for being over the pending caps: callers that may drop or defer work check
+// Full first.
 func (o *Outbox) Append(p proto.EventPayload) (uint64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -112,7 +147,7 @@ func (o *Outbox) Append(p proto.EventPayload) (uint64, error) {
 		return 0, err
 	}
 	if len(b) > proto.MaxFrameBytes-512 {
-		return 0, fmt.Errorf("event %s too large (%d bytes)", p.Kind, len(b))
+		return 0, fmt.Errorf("%w: %s is %d bytes", errEventTooLarge, p.Kind, len(b))
 	}
 	if _, err := o.f.Write(append(b, '\n')); err != nil {
 		return 0, err
@@ -120,13 +155,29 @@ func (o *Outbox) Append(p proto.EventPayload) (uint64, error) {
 	if err := o.f.Sync(); err != nil {
 		return 0, err
 	}
+	r.size = int64(len(b)) + 1
 	o.recs = append(o.recs, r)
+	o.pendingBytes += r.size
+	o.fileBytes += r.size
 	o.nextSeq++
 	select {
 	case o.notify <- struct{}{}:
 	default:
 	}
 	return r.Seq, nil
+}
+
+// Pending reports the unacked backlog.
+func (o *Outbox) Pending() (records int, bytes int64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.recs), o.pendingBytes
+}
+
+// Full reports whether the backlog is over the pending caps.
+func (o *Outbox) Full() bool {
+	n, b := o.Pending()
+	return n >= MaxPendingRecords || b >= MaxPendingBytes
 }
 
 // Ack drops everything up to seq.
@@ -142,17 +193,56 @@ func (o *Outbox) Ack(seq uint64) error {
 	o.acked = seq
 	i := 0
 	for i < len(o.recs) && o.recs[i].Seq <= seq {
+		o.pendingBytes -= o.recs[i].size
 		i++
 	}
 	o.recs = o.recs[i:]
-	if err := runner.WriteJSONAtomic(filepath.Join(o.dir, "state.json"), outboxState{Acked: seq}); err != nil {
+	if ackedBytes := o.fileBytes - o.pendingBytes; ackedBytes > compactMinBytes && ackedBytes*2 > o.fileBytes {
+		// Persist first: after compaction the file no longer holds the acked
+		// records, so state.json must not lag behind them.
+		if err := o.persistLocked(); err != nil {
+			return err
+		}
+		return o.rewrite()
+	}
+	return o.schedulePersistLocked()
+}
+
+// schedulePersistLocked writes state.json now if the last write is old
+// enough, otherwise arms a timer. Caller holds mu.
+func (o *Outbox) schedulePersistLocked() error {
+	if o.acked == o.persisted {
+		return nil
+	}
+	if time.Since(o.lastPersist) >= ackPersistEvery {
+		return o.persistLocked()
+	}
+	if o.flushTimer == nil {
+		o.flushTimer = time.AfterFunc(ackPersistEvery-time.Since(o.lastPersist), func() {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			o.flushTimer = nil
+			if !o.closed {
+				_ = o.persistLocked()
+			}
+		})
+	}
+	return nil
+}
+
+// persistLocked writes the acked position. Caller holds mu.
+func (o *Outbox) persistLocked() error {
+	if o.flushTimer != nil {
+		o.flushTimer.Stop()
+		o.flushTimer = nil
+	}
+	if o.acked == o.persisted {
+		return nil
+	}
+	if err := runner.WriteJSONAtomic(o.statePath(), outboxState{Acked: o.acked}); err != nil {
 		return err
 	}
-	if len(o.recs) == 0 {
-		if fi, err := o.f.Stat(); err == nil && fi.Size() > 1<<20 {
-			return o.rewrite()
-		}
-	}
+	o.persisted, o.lastPersist = o.acked, time.Now()
 	return nil
 }
 
@@ -162,17 +252,16 @@ func (o *Outbox) Ack(seq uint64) error {
 func (o *Outbox) Resume(hubEseq uint64) error {
 	o.mu.Lock()
 	if hubEseq >= o.nextSeq {
+		defer o.mu.Unlock()
 		for i := range o.recs {
 			o.recs[i].Seq = hubEseq + 1 + uint64(i)
 		}
 		o.nextSeq = hubEseq + 1 + uint64(len(o.recs))
 		o.acked = hubEseq
-		err := o.rewrite()
-		o.mu.Unlock()
-		if err != nil {
+		if err := o.rewrite(); err != nil {
 			return err
 		}
-		return runner.WriteJSONAtomic(filepath.Join(o.dir, "state.json"), outboxState{Acked: hubEseq})
+		return o.persistLocked()
 	}
 	o.mu.Unlock()
 	return o.Ack(hubEseq)
@@ -200,7 +289,15 @@ func (o *Outbox) Acked() uint64 {
 func (o *Outbox) Close() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.f.Close()
+	if o.closed {
+		return nil
+	}
+	perr := o.persistLocked()
+	o.closed = true
+	if err := o.f.Close(); err != nil {
+		return err
+	}
+	return perr
 }
 
 // ---------------------------------------------------------------------------

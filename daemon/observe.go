@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"agentfleet/adapters"
@@ -55,10 +57,14 @@ type observeState struct {
 const maxTranscriptMsgs = 200
 
 // observeOnce reports sessions whose mtime moved since the last report, or
-// whose transcript has lines not yet sent.
+// whose transcript has lines not yet sent. Observation is best effort: when
+// the outbox backlog is over its cap nothing is emitted (and no offset
+// advances) until the hub catches up; managed-session events are never held
+// back for it.
 func (d *Daemon) observeOnce(ctx context.Context, st *observeState) (changed bool) {
 	managed := d.managedNativeIDs()
 	n := 0
+	stopped := false // budget or backlog cap reached: keep discovering for pruning only
 	for _, a := range adapters.All() {
 		if !a.Capabilities().Observe || !d.policy.AgentAllowed(a.Kind()) {
 			continue
@@ -68,33 +74,93 @@ func (d *Daemon) observeOnce(ctx context.Context, st *observeState) (changed boo
 			d.log.Debug("discover", "agent", a.Kind(), "err", err)
 			continue
 		}
+		if pruneObserved(st, a.Kind(), list) {
+			changed = true
+		}
 		tr, _ := a.(adapters.Transcriber)
 		for _, o := range list {
+			if stopped || ctx.Err() != nil {
+				break
+			}
 			if managed[o.NativeSessionID] || !d.policy.PathAllowed(o.Workdir) {
 				continue
 			}
-			key := string(o.AgentKind) + ":" + o.NativeSessionID
-			last, known := st.Seen[key]
-			moved := !known || o.UpdatedAt.After(last)
-			next := st.Offsets[key]
-			if tr != nil {
-				msgs, pos, err := tr.Transcript(ctx, o.NativeSessionID, next, maxTranscriptMsgs)
-				if err != nil {
-					d.log.Debug("transcript", "session", key, "err", err)
-				}
-				o.Messages, next = msgs, pos
-			}
-			if !moved && len(o.Messages) == 0 {
-				continue
-			}
 			if n >= maxObservedPerScan {
-				return changed // the rest go out on the next scan
+				stopped = true // the rest go out on the next scan
+				break
 			}
-			d.emit(proto.EvtSessionDiscovered, "", "", o)
+			if d.outbox.Full() {
+				d.log.Warn("outbox backlog over cap; deferring observed sessions")
+				stopped = true
+				break
+			}
+			if d.observeSession(ctx, st, tr, o) {
+				changed = true
+				n++
+			}
+		}
+	}
+	return changed
+}
+
+// observeSession emits one observed session with its new transcript lines.
+// Offsets advance only after the event is stored; a batch too large for one
+// frame is halved until it fits.
+func (d *Daemon) observeSession(ctx context.Context, st *observeState, tr adapters.Transcriber, o proto.ObservedSession) bool {
+	key := string(o.AgentKind) + ":" + o.NativeSessionID
+	last, known := st.Seen[key]
+	moved := !known || o.UpdatedAt.After(last)
+	from := st.Offsets[key]
+	for limit := maxTranscriptMsgs; ; limit /= 2 {
+		next := from
+		o.Messages = nil
+		if tr != nil {
+			msgs, pos, err := tr.Transcript(ctx, o.NativeSessionID, from, limit)
+			if err != nil {
+				d.log.Debug("transcript", "session", key, "err", err)
+			}
+			o.Messages, next = msgs, pos
+		}
+		if !moved && len(o.Messages) == 0 {
+			if next != from { // skipped lines without messages: remember the position
+				st.Offsets[key] = next
+				return true
+			}
+			return false
+		}
+		err := d.emitErr(proto.EvtSessionDiscovered, "", "", o)
+		if err == nil {
 			st.Seen[key] = o.UpdatedAt
 			st.Offsets[key] = next
+			return true
+		}
+		if errors.Is(err, errEventTooLarge) && len(o.Messages) > 1 && limit > 1 {
+			limit = min(limit, len(o.Messages)) // halved at the loop step
+			continue
+		}
+		d.log.Error("emit observed session", "session", key, "err", err)
+		return false
+	}
+}
+
+// pruneObserved forgets sessions an adapter no longer reports (outside its
+// discovery window or deleted), so observed.json does not grow forever.
+func pruneObserved(st *observeState, kind proto.AgentKind, list []proto.ObservedSession) (changed bool) {
+	prefix := string(kind) + ":"
+	live := make(map[string]bool, len(list))
+	for _, o := range list {
+		live[prefix+o.NativeSessionID] = true
+	}
+	for k := range st.Seen {
+		if strings.HasPrefix(k, prefix) && !live[k] {
+			delete(st.Seen, k)
 			changed = true
-			n++
+		}
+	}
+	for k := range st.Offsets {
+		if strings.HasPrefix(k, prefix) && !live[k] {
+			delete(st.Offsets, k)
+			changed = true
 		}
 	}
 	return changed

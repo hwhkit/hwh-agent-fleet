@@ -156,7 +156,7 @@ func (p Policy) ApplyExtraPaths() {
 func LoadConfig(p Paths) (Config, error) {
 	var c Config
 	err := loadJSON(p.DaemonConfig(), &c)
-	if c.HeartbeatSec == 0 {
+	if c.HeartbeatSec <= 0 {
 		c.HeartbeatSec = proto.DefaultHeartbeatSec
 	}
 	return c, err

@@ -20,7 +20,6 @@
 package codex
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"agentfleet/adapters"
 	"agentfleet/adapters/proc"
@@ -100,6 +100,7 @@ func (*Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapte
 	cmd.Dir = spec.Workdir
 	cmd.Env = append(os.Environ(), spec.Env...)
 	cmd.Stdin = strings.NewReader(spec.Prompt)
+	cmd.WaitDelay = 10 * time.Second // a grandchild holding the pipes cannot hang Wait
 	proc.Prepare(cmd, true)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -132,6 +133,7 @@ func (*Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapte
 	p := NewParser(spec.TurnID, sink)
 	p.Native = spec.NativeSessionID
 	_ = p.Consume(stdout)
+	_, _ = io.Copy(io.Discard, stdout) // never leave codex blocked on a full pipe
 	waitErr := cmd.Wait()
 	res := p.Result()
 	select {
@@ -216,13 +218,12 @@ type line struct {
 	Message string `json:"message"`
 }
 
+// maxLine bounds one JSONL line; longer lines (huge command output) are
+// skipped instead of ending the turn.
+const maxLine = 16 << 20
+
 func (p *Parser) Consume(r io.Reader) error {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 16<<20)
-	for sc.Scan() {
-		p.Line(sc.Bytes())
-	}
-	return sc.Err()
+	return adapters.ReadLines(r, maxLine, p.Line, nil)
 }
 
 func (p *Parser) Line(b []byte) {

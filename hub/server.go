@@ -36,9 +36,12 @@ type Server struct {
 	changeCh chan struct{}        // closed and replaced on every committed change
 	nodes    map[string]*nodeConn // live node connections
 
-	tickets tickets
-	enroll  *rateLimiter
-	login   *rateLimiter
+	tickets    tickets
+	enroll     *rateLimiter
+	login      *rateLimiter
+	challenges *challenges
+	handshakes chan struct{}  // bounds concurrent unauthenticated node handshakes
+	conns      sync.WaitGroup // live node connection handlers
 }
 
 func New(cfg Config, st *store.SQLite, log *slog.Logger) *Server {
@@ -52,7 +55,7 @@ func New(cfg Config, st *store.SQLite, log *slog.Logger) *Server {
 	s := &Server{cfg: cfg, store: st, log: log, mux: http.NewServeMux(),
 		changeCh: make(chan struct{}), nodes: map[string]*nodeConn{},
 		enroll: newRateLimiter(cfg.EnrollPerMinute, time.Minute),
-		login:  newRateLimiter(10, time.Minute)}
+		login:  newRateLimiter(20, time.Minute), challenges: newChallenges(), handshakes: make(chan struct{}, maxHandshakes)}
 	st.SetNotifiers(s.notifyChange, s.wakeNode)
 	s.routes()
 	return s
@@ -60,8 +63,20 @@ func New(cfg Config, st *store.SQLite, log *slog.Logger) *Server {
 
 func (s *Server) Handler() http.Handler { return s.mux }
 
+// maxHandshakes caps node connections that have not authenticated yet.
+const maxHandshakes = 64
+
+// Wait blocks until every node connection handler has returned (and
+// recorded its node offline). Call it after the request context is done.
+func (s *Server) Wait() { s.conns.Wait() }
+
 // Start runs background maintenance until ctx is done.
 func (s *Server) Start(ctx context.Context) {
+	if n, err := s.store.ResetPresence(ctx); err != nil {
+		s.log.Error("reset presence", "err", err)
+	} else if n > 0 {
+		s.log.Info("marked nodes offline until they reconnect", "count", n)
+	}
 	go func() {
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
@@ -92,16 +107,20 @@ func (s *Server) Start(ctx context.Context) {
 	}()
 }
 
-// prune applies the retention policy (V0.2, review U-11).
+// prune applies the retention policy (V0.2, review U-11). Short-lived rows
+// (idempotency keys, expired tokens) are pruned even when events are kept
+// forever.
 func (s *Server) prune(ctx context.Context) {
-	if s.cfg.RetainDays <= 0 {
-		return
+	var before time.Time
+	if s.cfg.RetainDays > 0 {
+		before = time.Now().AddDate(0, 0, -s.cfg.RetainDays)
 	}
-	r, err := s.store.Prune(ctx, time.Now().AddDate(0, 0, -s.cfg.RetainDays))
+	r, err := s.store.Prune(ctx, before)
 	if err != nil {
 		s.log.Error("prune", "err", err)
-	} else if r.Events+r.IdempotencyKeys+r.EnrollTokens > 0 {
-		s.log.Info("pruned", "events", r.Events, "idempotency_keys", r.IdempotencyKeys, "enroll_tokens", r.EnrollTokens)
+	} else if r.Events+r.IdempotencyKeys+r.EnrollTokens+r.APITokens > 0 {
+		s.log.Info("pruned", "events", r.Events, "idempotency_keys", r.IdempotencyKeys,
+			"enroll_tokens", r.EnrollTokens, "api_tokens", r.APITokens)
 	}
 }
 
@@ -113,6 +132,7 @@ func (s *Server) routes() {
 
 	// GUI plane (operator bearer auth)
 	api := func(pattern string, h http.HandlerFunc) { s.mux.HandleFunc(pattern, s.auth(h)) }
+	s.mux.HandleFunc("POST /v1/api/login/challenge", s.handleLoginChallenge)
 	s.mux.HandleFunc("POST /v1/api/login", s.handleLogin)
 	api("POST /v1/api/logout", s.handleLogout)
 	api("GET /v1/api/snapshot", s.handleSnapshot)

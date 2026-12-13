@@ -176,6 +176,44 @@ func (s *SQLite) SetPresence(ctx context.Context, id string, p proto.NodePresenc
 	})
 }
 
+// ResetPresence marks every node offline. The hub calls it at start: no node
+// can be connected yet, and a previous process may have died before its
+// connection handlers recorded the disconnect (V0.6).
+func (s *SQLite) ResetPresence(ctx context.Context) (int, error) {
+	var n int
+	err := s.tx(ctx, func(t *txn) error {
+		rows, err := t.query(`SELECT id FROM nodes WHERE presence != ?`, proto.PresenceOffline)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		for _, id := range ids {
+			if _, err := t.exec(`UPDATE nodes SET presence = ? WHERE id = ?`, proto.PresenceOffline, id); err != nil {
+				return err
+			}
+			nd, err := t.node(id)
+			if err != nil {
+				return err
+			}
+			if err := t.change(proto.EntityNode, id, proto.OpUpsert, nd); err != nil {
+				return err
+			}
+		}
+		n = len(ids)
+		return nil
+	})
+	return n, err
+}
+
 // UpdateNode applies operator edits; admin_state goes through NodeAdminMachine.
 func (s *SQLite) UpdateNode(ctx context.Context, id, actor string, req proto.UpdateNodeRequest) (proto.Node, error) {
 	var n proto.Node

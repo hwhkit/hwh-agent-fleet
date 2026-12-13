@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -113,7 +114,11 @@ func writeError(w http.ResponseWriter, err error) {
 }
 
 func decode(r *http.Request, v any) error {
-	b, err := io.ReadAll(io.LimitReader(r.Body, proto.MaxFrameBytes))
+	b, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, proto.MaxFrameBytes))
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		return &proto.APIError{Code: proto.ErrBadRequest, Message: fmt.Sprintf("request body exceeds %d bytes", tooBig.Limit)}
+	}
 	if err != nil {
 		return err
 	}
@@ -277,7 +282,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	n, err := s.store.UpdateNode(r.Context(), r.PathValue("id"), actor(r), req)
 	if err == nil && n.AdminState == proto.NodeRevoked {
 		if nc := s.liveNode(n.ID); nc != nil {
-			nc.ws.Close(proto.CloseRevoked, "revoked")
+			go nc.ws.Close(proto.CloseRevoked, "revoked")
 		}
 	}
 	respond(w, http.StatusOK, n, err)

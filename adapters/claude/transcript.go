@@ -51,14 +51,21 @@ func (*Adapter) Transcript(ctx context.Context, nativeID string, from int64, max
 	if err != nil {
 		return nil, from, err
 	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, from, err
+	}
+	switch {
+	case fi.Size() == from:
+		return nil, from, nil // nothing new: do not open the file
+	case fi.Size() < from:
+		from = 0 // file was rewritten
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, from, err
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err == nil && fi.Size() < from {
-		from = 0 // file was rewritten
-	}
 	if _, err := f.Seek(from, io.SeekStart); err != nil {
 		return nil, from, err
 	}

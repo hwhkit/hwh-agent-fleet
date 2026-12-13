@@ -15,9 +15,15 @@ type ConnFSM struct {
 	mu      sync.Mutex
 	state   proto.ConnState
 	attempt int
+	readyAt time.Time // when the link last became ready
 	log     *slog.Logger
 	onState func(proto.ConnState)
 }
+
+// ReadyStable is how long the link must stay ready before the backoff
+// attempt counter resets; a hub that accepts and then drops the link right
+// away keeps the node backing off instead of redialing every second.
+var ReadyStable = 30 * time.Second
 
 func NewConnFSM(log *slog.Logger, onState func(proto.ConnState)) *ConnFSM {
 	return &ConnFSM{state: proto.ConnDisconnected, log: log, onState: onState}
@@ -40,8 +46,12 @@ func (c *ConnFSM) To(next proto.ConnState) error {
 	c.state = next
 	switch next {
 	case proto.ConnReady:
-		c.attempt = 0
+		c.readyAt = time.Now()
 	case proto.ConnBackoff:
+		if !c.readyAt.IsZero() && time.Since(c.readyAt) >= ReadyStable {
+			c.attempt = 0
+		}
+		c.readyAt = time.Time{}
 		c.attempt++
 	}
 	c.mu.Unlock()

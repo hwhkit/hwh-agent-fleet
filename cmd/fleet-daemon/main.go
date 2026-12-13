@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"agentfleet/adapters"
@@ -94,6 +95,12 @@ func enroll(args []string) {
 	fmt.Printf("enrolled as %s (hub %s)\nnext: fleet-daemon run\n", cfg.NodeID, cfg.HubURL)
 }
 
+// daemon.log rotation: at 10 MB, keeping daemon.log.1 .. daemon.log.3.
+const (
+	logMaxBytes = 10 << 20
+	logKeep     = 3
+)
+
 func run() {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	observe := fs.Bool("observe", false, "report agent sessions started outside agent-fleet (read-only)")
@@ -101,7 +108,7 @@ func run() {
 	_ = fs.Parse(os.Args[2:])
 	var w io.Writer = os.Stderr
 	if *logPath != "" {
-		f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		f, err := daemon.OpenRotatingFile(*logPath, logMaxBytes, logKeep)
 		if err != nil {
 			fatal(err)
 		}
@@ -113,7 +120,7 @@ func run() {
 	if err != nil {
 		fatal(err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := d.Run(ctx); err != nil {
 		fatal(err)

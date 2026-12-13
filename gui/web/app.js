@@ -99,15 +99,26 @@ function applyChanges(resp) {
 
 // The long-lived token never goes into a URL: we trade it for a single-use
 // ticket first (POST /v1/api/ws-ticket, protocol.md §5.3).
-async function connectStream() {
+// One generation per connect attempt: a stale attempt (superseded, or the
+// user logged out) neither reconnects nor replaces the live socket.
+let streamGen = 0, streamTimer = null;
+function stopStream() {
+  streamGen++;
+  clearTimeout(streamTimer);
   if (S.ws) { const old = S.ws; S.ws = null; old.close(); }
+}
+async function connectStream() {
+  stopStream();
+  const gen = streamGen;
   const retry = () => {
+    if (gen !== streamGen || !S.token) return;
     setConn("down");
     const delay = Math.min(30000, 1000 * 2 ** S.wsRetry++);
-    setTimeout(connectStream, delay);
+    streamTimer = setTimeout(connectStream, delay);
   };
   let ticket;
   try { ticket = (await api("POST", "/v1/api/ws-ticket")).ticket; } catch { return retry(); }
+  if (gen !== streamGen) return;
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/v1/api/stream?after=${S.cursor}&ticket=${encodeURIComponent(ticket)}`);
   S.ws = ws;
@@ -241,9 +252,13 @@ async function loadDrawer() {
   if (!id) return;
   try {
     if (S.sessions.get(id)?.origin === "observed") {
-      const t = await api("GET", `/v1/api/sessions/${id}/transcript?limit=2000`);
+      // First load: the newest lines. Afterwards only what was appended.
+      const prev = drawerData.transcript;
+      const after = prev?.length ? prev[prev.length - 1].offset : -1;
+      const t = await api("GET", `/v1/api/sessions/${id}/transcript?limit=2000&after=${after}`);
       if (S.selected !== id) return;
-      drawerData = { turns: [], events: [], transcript: t };
+      if (prev && !t.length) return;
+      drawerData = { turns: [], events: [], transcript: (prev || []).concat(t).slice(-2000) };
       return renderDrawerBody();
     }
     const [turns, events] = await Promise.all([
@@ -631,21 +646,67 @@ function showLogin(msg = "") {
   $("#app").classList.add("hidden");
   $("#login").classList.remove("hidden");
   $("#login-error").textContent = msg;
-  if (S.ws) { const ws = S.ws; S.ws = null; ws.close(); }
+  stopStream();
+}
+
+// ---------------------------------------------------------------- login
+// SCRAM-SHA-256 (RFC 5802/7677, see proto/scram.go): the password is turned
+// into a one-time proof here and never leaves the browser. The hub's reply
+// is checked too, so a server that does not hold the verifier is refused.
+const utf8 = new TextEncoder();
+const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function hmacSHA256(key, msg) {
+  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", k, typeof msg === "string" ? utf8.encode(msg) : msg));
+}
+async function postJSON(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = new Error(r.status === 429 ? "尝试过于频繁，请稍后再试" : out.error?.message || `登录失败（HTTP ${r.status}）`);
+    e.status = r.status;
+    throw e;
+  }
+  return out;
+}
+async function scramLogin(user, pass) {
+  if (!window.isSecureContext || !crypto.subtle) throw new Error("当前连接不安全，浏览器禁用了加密接口：请用 https:// 地址访问");
+  const cnonce = b64(crypto.getRandomValues(new Uint8Array(18))).replace(/\+/g, "-").replace(/\//g, "_");
+  const ch = await postJSON("/v1/api/login/challenge", { username: user, client_nonce: cnonce });
+  // Refuse a challenge that ignores our nonce or weakens the key derivation.
+  if (!ch.nonce?.startsWith(cnonce) || !(ch.iterations >= 100000 && ch.iterations <= 10000000)) throw new Error("服务端质询不合法，已中止登录");
+  const pw = await crypto.subtle.importKey("raw", utf8.encode(pass), "PBKDF2", false, ["deriveBits"]);
+  const salted = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: unb64(ch.salt), iterations: ch.iterations }, pw, 256));
+  const clientKey = await hmacSHA256(salted, "Client Key");
+  const storedKey = new Uint8Array(await crypto.subtle.digest("SHA-256", clientKey));
+  const serverKey = await hmacSHA256(salted, "Server Key");
+  const authMessage = `n=${user},r=${ch.nonce},s=${ch.salt},i=${ch.iterations}`;
+  const sig = await hmacSHA256(storedKey, authMessage);
+  const proof = clientKey.map((b, i) => b ^ sig[i]);
+  const res = await postJSON("/v1/api/login", { username: user, challenge_id: ch.challenge_id, client_proof: b64(proof) });
+  if (res.server_signature !== b64(await hmacSHA256(serverKey, authMessage))) throw new Error("服务端身份校验失败，已中止登录");
+  return res.token;
 }
 
 $("#login-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const user = $("#login-user").value.trim(), pass = $("#login-pass").value;
   const token = $("#login-token").value.trim();
+  const btn = ev.target.querySelector("button[type=submit]");
   if (user) {
+    if (!pass) return showLogin("请输入密码");
+    btn.disabled = true;
+    btn.textContent = "正在验证…";
     try {
-      const r = await fetch("/v1/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: user, password: pass }) });
-      const body = await r.json().catch(() => ({}));
-      if (!r.ok) return showLogin(r.status === 429 ? "尝试过于频繁，请稍后再试" : body.error?.message || "登录失败");
-      S.token = body.token;
-    } catch (e) { return showLogin("无法连接 Hub：" + e.message); }
+      S.token = await scramLogin(user, pass);
+    } catch (e) {
+      return showLogin(e.status ? e.message : e.message.startsWith("Failed to fetch") ? "无法连接 Hub：" + e.message : e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "进入控制塔";
+    }
   } else if (token) {
     S.token = token;
   } else {

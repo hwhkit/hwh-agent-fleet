@@ -17,11 +17,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"agentfleet/gui"
@@ -71,7 +73,7 @@ func main() {
 		logw = f
 	}
 	log := slog.New(slog.NewTextHandler(logw, nil))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	st, err := store.OpenSQLite(ctx, cfg.DBPath)
@@ -110,13 +112,17 @@ func main() {
 
 	srv := hub.New(cfg, st, log)
 	srv.Start(ctx)
-	httpSrv := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		<-ctx.Done()
-		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(sctx)
-	}()
+	// Request contexts derive from ctx, so a signal also ends hijacked
+	// WebSocket handlers (which http.Server.Shutdown does not track).
+	newServer := func(addr string) *http.Server {
+		return &http.Server{Addr: addr, Handler: srv.Handler(),
+			BaseContext:       func(net.Listener) context.Context { return ctx },
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+			MaxHeaderBytes:    64 << 10}
+	}
+	servers := []*http.Server{newServer(cfg.Listen)}
+	errc := make(chan error, 2)
 	if *tlsListen != "" {
 		cert, key := *tlsCert, *tlsKey
 		if cert == "" {
@@ -126,23 +132,34 @@ func main() {
 				os.Exit(1)
 			}
 		}
-		tlsSrv := &http.Server{Addr: *tlsListen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
-		go func() {
-			<-ctx.Done()
-			_ = tlsSrv.Close()
-		}()
-		go func() {
-			log.Info("fleet-hub listening (https)", "addr", *tlsListen, "cert", cert)
-			if err := tlsSrv.ListenAndServeTLS(cert, key); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log.Error("serve tls", "err", err)
-				os.Exit(1)
-			}
-		}()
+		tlsSrv := newServer(*tlsListen)
+		servers = append(servers, tlsSrv)
+		log.Info("fleet-hub listening (https)", "addr", *tlsListen, "cert", cert)
+		go func() { errc <- tlsSrv.ListenAndServeTLS(cert, key) }()
 	}
 	log.Info("fleet-hub listening", "addr", cfg.Listen, "public_url", cfg.PublicURL, "version", version)
-	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Error("serve", "err", err)
-		os.Exit(1)
+	go func() { errc <- servers[0].ListenAndServe() }()
+
+	select {
+	case err := <-errc:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("serve", "err", err)
+			os.Exit(1)
+		}
+	case <-ctx.Done():
+	}
+	stop()
+	log.Info("shutting down")
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, h := range servers {
+		_ = h.Shutdown(sctx)
+	}
+	done := make(chan struct{})
+	go func() { srv.Wait(); close(done) }()
+	select { // node handlers record their nodes offline before the store closes
+	case <-done:
+	case <-sctx.Done():
 	}
 }
 

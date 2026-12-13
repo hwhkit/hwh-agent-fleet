@@ -27,16 +27,21 @@ type SessionManager struct {
 	d       *Daemon
 	mu      sync.Mutex
 	tailers map[string]*tailer
+	procs   map[string]chan struct{} // runners this daemon spawned; closed when the process exits
 	wg      sync.WaitGroup
 	ctx     context.Context
 	cancel  context.CancelFunc
 }
 
-type tailer struct{ again bool }
+type tailer struct {
+	again bool
+	wake  chan struct{}
+}
 
 func newSessionManager(d *Daemon) *SessionManager {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &SessionManager{d: d, tailers: map[string]*tailer{}, ctx: ctx, cancel: cancel}
+	return &SessionManager{d: d, tailers: map[string]*tailer{}, procs: map[string]chan struct{}{},
+		ctx: ctx, cancel: cancel}
 }
 
 func (m *SessionManager) dir(id string) string  { return m.d.opts.Paths.Session(id) }
@@ -325,19 +330,40 @@ func (m *SessionManager) spawn(id string) error {
 		cmd.Env = os.Environ()
 	}
 	cmd.Env = m.d.policy.FilterEnv(cmd.Env) // runners and agents inherit the filtered env
+	// Register before starting so a tailer finishing for the previous runner
+	// cannot mistake the new one's meta.json for a crashed run.
+	exited := make(chan struct{})
+	m.mu.Lock()
+	m.procs[id] = exited
+	m.mu.Unlock()
 	if err := startDetached(cmd); err != nil {
+		m.mu.Lock()
+		if m.procs[id] == exited {
+			delete(m.procs, id)
+		}
+		m.mu.Unlock()
+		close(exited)
 		return err
 	}
-	go cmd.Wait() // reap; the runner outlives us if the daemon exits first
+	go func() {
+		_ = cmd.Wait() // reap; the runner outlives us if the daemon exits first
+		close(exited)
+		m.kickTailer(id) // final drain, then report a crash as lost
+	}()
 	m.startTailer(id)
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if m.alive(id) {
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	for !m.alive(id) {
+		select {
+		case <-exited: // a very short turn already finished, or the runner died: the tailer reports it
 			return nil
+		case <-deadline.C:
+			return nil
+		case <-poll.C:
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
-	// The runner may have finished a very short turn already; that is fine.
 	return nil
 }
 
@@ -396,24 +422,33 @@ func (m *SessionManager) reconcile() error {
 		if err != nil {
 			continue
 		}
-		alive := m.alive(id)
-		st, _ := runner.ReconcileOnDaemonStart(meta, alive)
-		switch {
-		case alive || st == meta.State:
-		case st == proto.SessionLost:
-			m.d.log.Warn("runner vanished; marking session lost", "session", id, "was", meta.State)
-			if err := m.writeState(&meta, proto.SessionLost, "", "runner exited unexpectedly (machine restart or crash)"); err != nil {
-				m.d.log.Error("mark lost", "session", id, "err", err)
-			}
-		case st == proto.SessionStopped:
-			m.d.log.Info("runner gone while stopping; marking session stopped", "session", id)
-			if err := m.writeState(&meta, proto.SessionStopped, "", ""); err != nil {
-				m.d.log.Error("mark stopped", "session", id, "err", err)
-			}
+		if !m.alive(id) {
+			m.settleGone(&meta, "runner exited unexpectedly (machine restart or crash)")
 		}
 		m.startTailer(id)
 	}
 	return nil
+}
+
+// settleGone applies ReconcileOnDaemonStart to a session whose runner is not
+// running: a turn cut short becomes lost, an interrupted stop becomes
+// stopped, and settled states stay as they are.
+func (m *SessionManager) settleGone(meta *runner.Meta, lostReason string) {
+	id := meta.SessionID
+	st, _ := runner.ReconcileOnDaemonStart(*meta, false)
+	switch {
+	case st == meta.State:
+	case st == proto.SessionLost:
+		m.d.log.Warn("runner vanished; marking session lost", "session", id, "was", meta.State)
+		if err := m.writeState(meta, proto.SessionLost, "", lostReason); err != nil {
+			m.d.log.Error("mark lost", "session", id, "err", err)
+		}
+	case st == proto.SessionStopped:
+		m.d.log.Info("runner gone while stopping; marking session stopped", "session", id)
+		if err := m.writeState(meta, proto.SessionStopped, "", ""); err != nil {
+			m.d.log.Error("mark stopped", "session", id, "err", err)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -422,17 +457,46 @@ func (m *SessionManager) reconcile() error {
 func (m *SessionManager) startTailer(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.ctx.Err() != nil {
+		return // shutting down
+	}
 	if t := m.tailers[id]; t != nil {
 		t.again = true
+		t.poke()
 		return
 	}
-	t := &tailer{}
+	m.newTailerLocked(id)
+}
+
+// kickTailer wakes the session's tailer, starting one if none is running.
+func (m *SessionManager) kickTailer(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ctx.Err() != nil {
+		return
+	}
+	if t := m.tailers[id]; t != nil {
+		t.poke()
+		return
+	}
+	m.newTailerLocked(id)
+}
+
+func (m *SessionManager) newTailerLocked(id string) {
+	t := &tailer{wake: make(chan struct{}, 1)}
 	m.tailers[id] = t
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		m.tail(id, t)
 	}()
+}
+
+func (t *tailer) poke() {
+	select {
+	case t.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (m *SessionManager) stopTailers() {
@@ -449,6 +513,24 @@ func recordEventID(sessionID string, rseq uint64) string {
 	return string(proto.PrefixEvent) + "_" + strings.ReplaceAll(u.String(), "-", "")
 }
 
+// Tailer polling: 250ms while records flow, backing off to 3s when idle.
+// Runners this daemon spawned are watched through their exit channel; others
+// (re-attached after a daemon restart) are probed on the socket every
+// tailProbeEvery idle ticks.
+const (
+	tailPollMin    = 250 * time.Millisecond
+	tailPollMax    = 3 * time.Second
+	tailProbeEvery = 4
+)
+
+func tailDelay(idle int) time.Duration {
+	if idle <= 0 {
+		return tailPollMin
+	}
+	d := tailPollMin << min(idle, 5)
+	return min(d, tailPollMax)
+}
+
 func (m *SessionManager) tail(id string, t *tailer) {
 	dir := m.dir(id)
 	offPath := filepath.Join(dir, "tail.offset")
@@ -456,58 +538,126 @@ func (m *SessionManager) tail(id string, t *tailer) {
 	if b, err := os.ReadFile(offPath); err == nil {
 		off, _ = strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
 	}
-	idle := 0
-	for {
-		progressed := false
-		if f, err := os.Open(filepath.Join(dir, runner.EventsFile)); err == nil {
-			if _, err := f.Seek(off, 0); err == nil {
-				r := bufio.NewReaderSize(f, 64*1024)
-				for {
-					line, err := r.ReadBytes('\n')
-					if err != nil {
-						break // partial line: wait for the rest
-					}
-					m.forward(id, line)
-					off += int64(len(line))
-					progressed = true
-				}
+	// drain forwards complete records; ok is false if the outbox refused one
+	// (it is retried later and the offset stays before it).
+	drain := func() (progressed, ok bool) {
+		ok = true
+		f, err := os.Open(filepath.Join(dir, runner.EventsFile))
+		if err != nil {
+			return false, true
+		}
+		defer f.Close()
+		if _, err := f.Seek(off, 0); err != nil {
+			return false, true
+		}
+		r := bufio.NewReaderSize(f, 64*1024)
+		for {
+			line, err := r.ReadBytes('\n')
+			if err != nil {
+				break // partial line: wait for the rest
 			}
-			f.Close()
+			if err := m.forward(id, line); err != nil {
+				m.d.log.Error("outbox append; will retry", "session", id, "err", err)
+				ok = false
+				break
+			}
+			off += int64(len(line))
+			progressed = true
 		}
 		if progressed {
 			_ = os.WriteFile(offPath, []byte(strconv.FormatInt(off, 10)), 0o600)
-			idle = 0
-		} else {
-			idle++
 		}
-		// After ~2s without progress, exit if no runner is serving this session.
-		if idle >= 8 && !m.alive(id) {
-			m.mu.Lock()
-			if t.again {
-				t.again, idle = false, 0
-				m.mu.Unlock()
-				continue
+		return progressed, ok
+	}
+	idle := 0
+	for {
+		progressed, ok := drain()
+		switch {
+		case progressed:
+			idle = 0
+		case !ok:
+			idle++ // outbox trouble: back off, never finish with records unsent
+		default:
+			idle++
+			if m.runnerGone(id, idle) {
+				// The runner may have written its last records just before exiting.
+				if p, ok := drain(); p || !ok {
+					idle = 0
+					continue
+				}
+				if m.finishTail(id, t) {
+					return
+				}
+				idle = 0
 			}
-			delete(m.tailers, id)
-			m.mu.Unlock()
-			return
 		}
 		select {
 		case <-m.ctx.Done():
 			return
-		case <-time.After(250 * time.Millisecond):
+		case <-t.wake:
+		case <-time.After(tailDelay(idle)):
 		}
 	}
 }
 
-func (m *SessionManager) forward(id string, line []byte) {
+// runnerGone reports whether no runner serves the session any more.
+func (m *SessionManager) runnerGone(id string, idle int) bool {
+	m.mu.Lock()
+	exited, owned := m.procs[id]
+	m.mu.Unlock()
+	if owned {
+		select {
+		case <-exited: // confirm on the socket below (another runner may serve it)
+		default:
+			return false
+		}
+	} else if idle%tailProbeEvery != 0 {
+		return false
+	}
+	return !m.alive(id)
+}
+
+// finishTail retires the tailer and settles the session's state the way a
+// daemon restart would (a turn cut short by a runner crash becomes lost).
+// It returns false if a new runner or tail request arrived meanwhile.
+func (m *SessionManager) finishTail(id string, t *tailer) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t.again {
+		t.again = false
+		return false
+	}
+	if exited, ok := m.procs[id]; ok {
+		select {
+		case <-exited:
+			delete(m.procs, id)
+		default:
+			return false // a new runner was spawned
+		}
+	}
+	delete(m.tailers, id)
+	if m.ctx.Err() != nil {
+		return true
+	}
+	if meta, err := runner.ReadMeta(m.dir(id)); err == nil {
+		m.settleGone(&meta, "runner exited unexpectedly (crash or killed)")
+	}
+	return true
+}
+
+// forward stores one runner record in the outbox. Records that can never be
+// sent (malformed, or larger than a frame) are logged and skipped.
+func (m *SessionManager) forward(id string, line []byte) error {
 	var rec runner.Record
 	if err := json.Unmarshal(line, &rec); err != nil {
 		m.d.log.Warn("bad runner record", "session", id, "err", err)
-		return
+		return nil
 	}
 	ev := proto.EventPayload{EventID: recordEventID(id, rec.RSeq), Kind: rec.Kind, SessionID: id, At: rec.At, Body: rec.Body}
-	if _, err := m.d.outbox.Append(ev); err != nil {
-		m.d.log.Error("outbox append", "session", id, "err", err)
+	_, err := m.d.outbox.Append(ev)
+	if errors.Is(err, errEventTooLarge) {
+		m.d.log.Error("dropping oversized runner record", "session", id, "rseq", rec.RSeq, "err", err)
+		return nil
 	}
+	return err
 }
