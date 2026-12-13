@@ -26,7 +26,7 @@ const maxObservedPerScan = 200
 
 func (d *Daemon) observeLoop(ctx context.Context) {
 	seen := d.loadObserved()
-	t := time.NewTimer(5 * time.Second) // first scan shortly after start
+	t := time.NewTimer(min(5*time.Second, ObserveInterval)) // first scan shortly after start
 	defer t.Stop()
 	for {
 		select {

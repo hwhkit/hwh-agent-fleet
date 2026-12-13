@@ -92,8 +92,8 @@ runner 空闲 30 分钟（`AGENT_FLEET_RUNNER_IDLE` 可调）后退出；下次 
 
 | Agent | 回合调用 | 恢复 | 审批 | 观测 |
 |---|---|---|---|---|
-| Claude Code（**已实现，按 2.1.302 验证**） | `claude -p --output-format stream-json --verbose`，指令走 stdin；首回合用 `--session-id <预分配 uuid>` | `--resume <native_session_id>` | `full_auto` → `--permission-mode auto`（Claude 分类器仍会拦截明显危险的操作；沙箱节点可设 `full_auto_mode: bypassPermissions`）；`gated` → `--permission-mode manual`。两种档位都加 `--permission-prompts none`，被拒绝的工具调用计入回合摘要，绝不挂起等待。中断时杀整棵进程树（Unix 进程组、Windows `taskkill /T`）。节点 `policy.json` 的 `agent_options.claude_code` 可覆盖 `full_auto_mode` / `gated_mode` / `allowed_tools`。通过 host 权限协议实现的审批往返在 M2 | M2：读 `~/.claude/projects/*/*.jsonl` |
-| Codex | `codex exec --json` | `codex exec resume <id>` | 由 sandbox/approval 参数映射 | 读 `~/.codex/sessions` |
+| Claude Code（**已实现，按 2.1.302 验证**） | `claude -p --output-format stream-json --verbose`，指令走 stdin；首回合用 `--session-id <预分配 uuid>` | `--resume <native_session_id>` | `full_auto` → `--permission-mode auto`（Claude 分类器仍会拦截明显危险的操作；沙箱节点可设 `full_auto_mode: bypassPermissions`）；`gated` → `--permission-mode manual`。两种档位都加 `--permission-prompts none`，被拒绝的工具调用计入回合摘要，绝不挂起等待。中断时杀整棵进程树（Unix 进程组、Windows `taskkill /T`）。节点 `policy.json` 的 `agent_options.claude_code` 可覆盖 `full_auto_mode` / `gated_mode` / `allowed_tools`。通过 host 权限协议实现的审批往返在 M2 | V0.3 已实现：只读扫描 `<CLAUDE_CONFIG_DIR 或 ~/.claude>/projects/*/*.jsonl`（7 天内活动、每个文件最多读前 256 KiB），取 `cwd` 与标题 |
+| Codex（**V0.3 已实现，尚未在真实安装上验证**） | `codex exec --json --skip-git-repo-check … -`，指令走 stdin，原生会话 id 取 `thread.started.thread_id` | `codex exec … resume <thread_id> -` | `full_auto` → `--full-auto`；`gated` → `--sandbox read-only`（Codex exec 没有审批往返，gated 会话只能读与规划，写操作被拒并计入摘要）。`agent_options.codex` 可设 `gated_sandbox` / `model` / `profile` | 规划中：读 `~/.codex/sessions` |
 | Zcode / DeepSeek Harness | 待调研其 headless/JSON 接口 | 视能力 | 视能力 | 视能力 |
 | PTY 兜底 | 在伪终端（Unix pty / Windows ConPTY）中运行任意 CLI | 无 | 无（只能人工接管终端） | 无 |
 | fake（测试用） | 进程内模拟：`sleep` / `fail` / `approve` 关键字驱动行为 | 是 | gated 下模拟审批 | 无；仅在 `AGENT_FLEET_FAKE=1` 时出现在节点清单中 |

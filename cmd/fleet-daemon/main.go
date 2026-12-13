@@ -108,6 +108,11 @@ func doctor() {
 			continue
 		}
 		fmt.Printf("agent %-18s %s  %s\n", a.Kind(), inst.Version, inst.Path)
+		if a.Capabilities().Observe {
+			if list, err := a.Discover(ctx); err == nil {
+				fmt.Printf("      %-18s %d local session(s) visible to --observe\n", "", len(list))
+			}
+		}
 	}
 }
 

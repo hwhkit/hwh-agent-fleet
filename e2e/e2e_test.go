@@ -34,6 +34,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("AGENT_FLEET_FAKE", "1")
 	os.Setenv("AGENT_FLEET_RUNNER_IDLE", "3s")
+	daemon.ObserveInterval = 300 * time.Millisecond
 	os.Exit(m.Run())
 }
 
@@ -103,7 +104,7 @@ type node struct {
 func (e *env) startDaemon(p daemon.Paths) *node {
 	e.t.Helper()
 	exe, _ := os.Executable()
-	d, err := daemon.New(daemon.Options{Paths: p, Version: "e2e", Log: e.log,
+	d, err := daemon.New(daemon.Options{Paths: p, Version: "e2e", Log: e.log, Observe: true,
 		RunnerCommand: func(dir, sock string) (*exec.Cmd, error) {
 			return exec.Command(exe, "runner", "--dir", dir, "--sock", sock), nil
 		}})
@@ -180,6 +181,14 @@ func TestEndToEnd(t *testing.T) {
 
 	work := filepath.Join(root, "work")
 	os.MkdirAll(work, 0o755)
+	hasGit := gitInit(t, work)
+	// V0.3 passive observation: the fake adapter reports this list.
+	obsFile := filepath.Join(root, "observed.json")
+	obsAt := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	ob, _ := json.Marshal([]proto.ObservedSession{{NativeSessionID: "native-local-1", AgentKind: fake.Kind,
+		Workdir: filepath.Join(work, "sub"), Title: "local tinkering", UpdatedAt: obsAt}})
+	os.WriteFile(obsFile, ob, 0o600)
+	t.Setenv("AGENT_FLEET_FAKE_OBSERVED", obsFile)
 	var proj proto.Project
 	e.do("POST", "/v1/api/projects", proto.CreateProjectRequest{Name: "demo",
 		Locations: []proto.ProjectLocation{{NodeID: cfg.NodeID, Path: work}}}, &proj)
@@ -214,6 +223,19 @@ func TestEndToEnd(t *testing.T) {
 	got := e.waitState(s1.ID, proto.SessionIdle)
 	if got.Summary != "echo: hello" || got.NativeSessionID == "" || !got.Unread {
 		t.Fatalf("after first turn: %+v", got)
+	}
+	if hasGit {
+		if g := got.GitSummary; g == nil || g.Branch == "" || g.Head == "" || len(g.DirtyFiles) != 1 {
+			t.Fatalf("git summary after first turn: %+v", got.GitSummary)
+		}
+	}
+	// V0.3: the observed session shows up read-only under the matching project.
+	obs := e.waitObserved("native-local-1")
+	if obs.ProjectID != proj.ID || obs.Title != "local tinkering" || obs.State != proto.SessionIdle {
+		t.Fatalf("observed session: %+v", obs)
+	}
+	if code := e.do("POST", "/v1/api/sessions/"+obs.ID+"/messages", proto.SendMessageRequest{Text: "x"}, nil); code != http.StatusConflict {
+		t.Fatalf("follow-up on observed session: want 409, got %d", code)
 	}
 	var nodeView proto.Node
 	e.do("GET", "/v1/api/nodes/"+cfg.NodeID, nil, &nodeView)
@@ -412,6 +434,39 @@ func TestEndToEnd(t *testing.T) {
 		e.waitState(id, proto.SessionStopped)
 	}
 	n.stop(t)
+}
+
+func (e *env) waitObserved(native string) proto.Session {
+	e.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		var list []proto.Session
+		e.do("GET", "/v1/api/sessions?origin=observed", nil, &list)
+		for _, s := range list {
+			if s.NativeSessionID == native {
+				return s
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	e.t.Fatalf("observed session %s never appeared", native)
+	return proto.Session{}
+}
+
+// gitInit makes dir a repo with one commit and one untracked file; it
+// reports false (and the git checks are skipped) when git is unavailable.
+func gitInit(t *testing.T, dir string) bool {
+	if _, err := exec.LookPath("git"); err != nil {
+		return false
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid",
+		"commit", "-q", "--allow-empty", "-m", "init"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Logf("git %v: %v %s (skipping git checks)", args, err, out)
+			return false
+		}
+	}
+	return os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("hi"), 0o600) == nil
 }
 
 func (e *env) checkStreamAuth(cursor uint64) {

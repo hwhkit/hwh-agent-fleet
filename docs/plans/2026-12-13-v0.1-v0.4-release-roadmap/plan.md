@@ -61,9 +61,9 @@ supersedes: plans/2026-12-13-m0.5-revision-and-roadmap/plan.md（排期部分；
 
 ## 5. V0.3 异构 Agent 与可观测
 
-- [ ] **Codex 适配器**：`codex exec --json`，Prompt 走 stdin，`resume` 续接，`full_auto` / `gated` 映射。
-- [ ] **U-16 被动观测**：daemon 周期扫描 Claude 本地会话 JSONL（`~/.claude/projects/**`，按 mtime 增量），以 `node.observed` 上报；GUI 列出「本机已有会话」。只读，不接管。
-- [ ] **Git 摘要**：回合结束后 runner 采集 `branch / head / dirty 文件数 / ahead`，随 `turn.ended` 上报，GUI 卡片展示。
+- [x] **Codex 适配器**：`codex exec --json`，Prompt 走 stdin，`resume` 续接，`full_auto` / `gated` 映射（解析器按文档格式实现并有单测；本机未安装 Codex，尚未做真机验证）。
+- [x] **U-16 被动观测**：daemon 周期扫描 Claude 本地会话 JSONL（`~/.claude/projects/**`，按 mtime 增量），以 `node.observed` 上报；GUI 列出「本机已有会话」。只读，不接管。
+- [x] **Git 摘要**：回合结束后 runner 采集 `branch / head / dirty 文件数 / ahead`，随 `turn.ended` 上报，GUI 卡片展示。
 
 ## 6. V0.4 离线审批与部署运维
 

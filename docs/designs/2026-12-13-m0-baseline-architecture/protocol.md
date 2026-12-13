@@ -136,7 +136,7 @@ sequenceDiagram
 | `session.resume` | `{}` | 对 `lost` 会话用原生 resume 重新拉起 |
 | `session.adopt` | `{native_session_id, agent_kind, workdir}` | 把被动观测的会话转为托管 |
 | `approval.decide` | `{approval_id, decision(approve\|deny), note?}` | 经 runner 控制通道回传给 Adapter（`note` 全链路透传） |
-| `node.configure` | `{labels?, heartbeat_sec?, observe?}` | 热更新（受 policy 封顶） |
+| `node.configure` | `{labels?, heartbeat_sec?, observe?}` | 热更新（受 policy 封顶）；`observe` 写回 `daemon.json` 立即生效 |
 | `node.upgrade` | `{version, url, sha256, signature}` | 进入 Upgrade 状态机 |
 | `noop` | `{reason}` | 仅确认 |
 
@@ -153,14 +153,14 @@ sequenceDiagram
 | `command.completed` | `{result?}` | Command → `completed` |
 | `command.failed` | `{code, message}` | Command → `failed` |
 | `session.state` | `{state, prev, version, outcome?, reason?}` | 校验迁移后更新 Session（见 §6） |
-| `session.discovered` | `{native_session_id, agent_kind, workdir, title, updated_at}` | 建立/更新 `origin=observed` 会话 |
+| `session.discovered` | `{native_session_id, agent_kind, workdir, title, updated_at}` | 按 `(node, agent_kind, native_session_id)` 建立/更新 `origin=observed` 会话（只读，`idle`）；挂到该节点上路径包含 `workdir` 的项目（最深匹配），没有时自动建一个以目录名命名、检出位置标记 `discovered` 的项目。节点开启观测（`daemon.json observe` / `run --observe` / `node.configure`）后每分钟扫描一次，只上报 mtime 变化的会话，跳过自己托管的会话 |
 | `turn.started` | `{turn_id, index}` | 新建 Turn |
 | `turn.completed` | `{turn_id, outcome, summary, native_session_id?, usage?}` | 结束 Turn，更新摘要、`unread=true` |
 | `session.message` | `{turn_id, role(user\|assistant\|tool\|system), text, tool?, truncated}` | 存档，用于详情抽屉 |
 | `plan.update` | `{items[{text,status(pending\|in_progress\|done)}]}` | 结构化进度 |
 | `approval.requested` | `{approval_id, turn_id, tool, summary, detail}` | 新建 Approval(pending) |
 | `approval.resolved` | `{approval_id, state, decided_by}` | 节点侧自动批准/超时 |
-| `git.summary` | `{branch, head, ahead, behind, dirty_files, insertions, deletions}` | 详情抽屉“Git 变更” |
+| `git.summary` | `{branch, head, ahead, behind, dirty_files, insertions, deletions}` | runner 在每个回合结束后用只读 git 命令（`--no-optional-locks`）采集，先于 `turn.completed` 上报；Hub 存到 `Session.git_summary`，卡片与详情抽屉展示 |
 | `node.inventory` | `{agents[AgentInstall], projects[ProjectLocation], resources}` | 刷新节点能力 |
 | `node.upgrade` | `{state, version, error?}` | Upgrade 状态机 |
 | `outbox.dropped` | `{from_seq, to_seq, count}` | 记录数据缺失 |
