@@ -130,6 +130,9 @@ function matches(s) {
   if (f.node && s.node_id !== f.node) return false;
   if (f.agent && s.agent_kind !== f.agent) return false;
   if (f.project && s.project_id !== f.project) return false;
+  // Observed sessions only show under the "来源 → 本机观测" facet, so a
+  // node with hundreds of local transcripts does not flood the board.
+  if ((f.origin === "observed") !== (s.origin === "observed")) return false;
   return true;
 }
 
@@ -156,6 +159,8 @@ function renderSidebar() {
     ${[...agents].sort().map((a) => facet("agent", a, agentName(a), count((s) => s.agent_kind === a))).join("") || `<div class="facet muted">暂无</div>`}
     <h3>项目</h3>
     ${[...S.projects.values()].map((p) => facet("project", p.id, p.name, count((s) => s.project_id === p.id))).join("") || `<div class="facet muted">暂无</div>`}
+    <h3>来源</h3>
+    ${facet("origin", "observed", "本机观测（只读）", count((s) => s.origin === "observed"))}
   `;
 }
 
@@ -165,9 +170,21 @@ function card(s) {
     ${s.unread ? `<span class="unread" title="有新结果"></span>` : ""}
     <div class="title">${esc(s.title || "(无标题)")}</div>
     <div class="meta">${esc(nodeName(s.node_id))} · ${esc(agentName(s.agent_kind))} · ${esc(projectName(s.project_id))}</div>
-    <div class="meta"><span class="badge b-${b}">${esc(STATE_LABEL[s.state] || s.state)}</span> ${esc(ago(s.updated_at))}</div>
+    <div class="meta"><span class="badge b-${b}">${esc(STATE_LABEL[s.state] || s.state)}</span>${s.origin === "observed" ? ` <span class="badge b-observed" title="节点上已有的会话，只读">本机观测</span>` : ""} ${esc(ago(s.updated_at))}${gitBrief(s.git_summary)}</div>
     ${s.summary ? `<div class="summary">${esc(s.summary)}</div>` : ""}
   </div>`;
+}
+
+// One-line git state for cards: branch, change counts, ahead/behind.
+function gitBrief(g) {
+  if (!g) return "";
+  const dirty = g.dirty_files?.length || 0;
+  const parts = [`⎇ ${esc(g.branch || "?")}`];
+  if (dirty) parts.push(`${dirty} 个改动`);
+  if (g.insertions || g.deletions) parts.push(`+${g.insertions}/−${g.deletions}`);
+  if (g.ahead) parts.push(`↑${g.ahead}`);
+  if (g.behind) parts.push(`↓${g.behind}`);
+  return ` <span class="git">${parts.join(" · ")}</span>`;
 }
 
 function renderBoard() {
@@ -231,12 +248,14 @@ function renderDrawerHead() {
   const s = S.sessions.get(S.selected);
   if (!s || !$("#dh")) return;
   const st = s.state;
+  const managed = s.origin !== "observed"; // observed sessions are read-only
   const can = {
-    interrupt: ["running", "awaiting_approval", "awaiting_input"].includes(st),
-    stop: !["stopped", "stopping"].includes(st),
-    resume: st === "lost",
-    send: ["idle", "awaiting_input", "failed"].includes(st),
+    interrupt: managed && ["running", "awaiting_approval", "awaiting_input"].includes(st),
+    stop: managed && !["stopped", "stopping"].includes(st),
+    resume: managed && st === "lost",
+    send: managed && ["idle", "awaiting_input", "failed"].includes(st),
   };
+  const g = s.git_summary;
   const goal = s.goal_group_id ? S.goals.get(s.goal_group_id)?.name : "—";
   const batch = s.dispatch_id ? [...S.sessions.values()].filter((x) => x.dispatch_id === s.dispatch_id).length : 0;
   $("#dh").innerHTML = `
@@ -248,6 +267,8 @@ function renderDrawerHead() {
       <dt>目标组</dt><dd>${esc(goal)}</dd>
       ${s.usage ? `<dt>用量</dt><dd>${s.usage.input_tokens} in / ${s.usage.output_tokens} out${s.usage.cost_usd ? ` · $${s.usage.cost_usd.toFixed(4)}` : ""}</dd>` : ""}
       ${s.native_session_id ? `<dt>原生会话</dt><dd class="mono">${esc(s.native_session_id)}</dd>` : ""}
+      ${g ? `<dt>Git</dt><dd>${gitBrief(g)} <span class="mono muted">${esc(g.head || "")}</span>${g.dirty_files?.length ? `<details><summary class="muted">改动文件</summary><div class="mono">${g.dirty_files.map(esc).join("<br>")}</div></details>` : ""}</dd>` : ""}
+      ${managed ? "" : `<dt>来源</dt><dd>节点上已有的会话（只读观测，不会被 agent-fleet 改动）</dd>`}
     </dl>
     <div class="actions">
       <button data-action="interrupt" ${can.interrupt ? "" : "disabled"}>中断当前回合</button>
@@ -260,7 +281,7 @@ function renderDrawerHead() {
     ${pending.map((a) => `<div class="approval"><b>${esc(a.tool)}</b> 请求执行：${esc(a.summary)}
       ${a.detail ? `<div class="mono muted">${esc(a.detail)}</div>` : ""}
       <div class="actions"><button class="primary" data-action="approve" data-id="${a.id}">批准</button><button class="danger" data-action="deny" data-id="${a.id}">拒绝</button></div></div>`).join("")}
-    <textarea id="followup" placeholder="${can.send ? "追加指令…（Ctrl+Enter 发送）" : "当前状态不能追加指令"}" ${can.send ? "" : "disabled"}></textarea>
+    <textarea id="followup" placeholder="${can.send ? "追加指令…（Ctrl+Enter 发送）" : managed ? "当前状态不能追加指令" : "观测到的会话是只读的"}" ${can.send ? "" : "disabled"}></textarea>
     <div class="actions" style="justify-content:flex-end"><button class="primary" data-action="send" ${can.send ? "" : "disabled"}>发送</button></div>`;
 }
 

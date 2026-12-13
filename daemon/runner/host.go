@@ -181,6 +181,7 @@ func (h *host) runTurn(t turnReq) {
 	if res.Outcome == "" {
 		res.Outcome = proto.OutcomeSuccess
 	}
+	git := GitSummary(context.Background(), h.spec.Workdir) // outside the lock: may take a moment
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -189,6 +190,9 @@ func (h *host) runTurn(t turnReq) {
 	}
 	h.meta.TurnInFlight = ""
 	h.inFlight = false
+	if git != nil {
+		h.recordLocked(proto.EvtGitSummary, t.id, git)
+	}
 	h.recordLocked(proto.EvtTurnCompleted, t.id, proto.TurnCompletedBody{TurnID: t.id, Outcome: res.Outcome,
 		Summary: res.Summary, NativeSessionID: h.meta.NativeSessionID, Usage: res.Usage})
 	to := proto.SessionIdle

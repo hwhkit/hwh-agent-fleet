@@ -319,9 +319,19 @@ func (t *txn) applyEvent(nodeID string, ev proto.EventPayload) error {
 		}
 		return t.change(proto.EntityNode, nodeID, proto.OpUpsert, n)
 
+	case *proto.GitSummaryBody:
+		if ev.SessionID == "" {
+			return nil
+		}
+		sess.GitSummary = b
+		return t.saveSession(&sess)
+
+	case *proto.ObservedSession:
+		return t.observeSession(nodeID, b)
+
 	default:
-		// session.message, plan.update, git.summary, session.discovered (M2),
-		// node.upgrade, outbox.dropped: archived in events only.
+		// session.message, plan.update, node.upgrade, outbox.dropped:
+		// archived in events only.
 		return nil
 	}
 }

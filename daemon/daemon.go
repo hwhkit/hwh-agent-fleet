@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"agentfleet/adapters"
@@ -27,6 +28,8 @@ type Options struct {
 	// RunnerCommand builds the command that hosts one session. The default
 	// re-executes this binary as `runner --dir <dir> --sock <sock>`.
 	RunnerCommand func(dir, sock string) (*exec.Cmd, error)
+	// Observe forces passive observation on regardless of daemon.json.
+	Observe bool
 }
 
 type Daemon struct {
@@ -41,6 +44,7 @@ type Daemon struct {
 	sm        *SessionManager
 	heartbeat time.Duration
 	cmdWake   chan struct{}
+	observe   atomic.Bool
 }
 
 // New loads an enrolled daemon's state from disk.
@@ -64,6 +68,7 @@ func New(opts Options) (*Daemon, error) {
 		return nil, err
 	}
 	d.heartbeat = time.Duration(d.cfg.HeartbeatSec) * time.Second
+	d.observe.Store(d.cfg.Observe || opts.Observe)
 	if d.policy, err = LoadPolicy(p); err != nil {
 		return nil, fmt.Errorf("policy.json: %w", err)
 	}
@@ -89,6 +94,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.log.Error("reconcile sessions", "err", err)
 	}
 	go d.commandLoop(ctx)
+	go d.observeLoop(ctx)
 	err := d.connLoop(ctx)
 	d.sm.stopTailers()
 	return err
@@ -135,7 +141,7 @@ func (d *Daemon) emit(kind proto.EventKind, sessionID, commandID string, body an
 }
 
 func (d *Daemon) capabilities() []proto.Capability {
-	return []proto.Capability{proto.CapGitSummary}
+	return []proto.Capability{proto.CapGitSummary, proto.CapObserveSessions}
 }
 
 func (d *Daemon) inventory(ctx context.Context) *proto.InventoryBody {

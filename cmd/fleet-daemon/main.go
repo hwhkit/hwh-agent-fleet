@@ -1,7 +1,7 @@
 // Command fleet-daemon is the node agent. Subcommands:
 //
 //	fleet-daemon enroll --hub URL --token T   one-time enrollment
-//	fleet-daemon run                          connect to hub and serve
+//	fleet-daemon run [--observe]              connect to hub and serve
 //	fleet-daemon runner --dir D --sock S      per-session host (spawned detached by run)
 //	fleet-daemon doctor                       print paths and detected agents
 package main
@@ -17,6 +17,7 @@ import (
 
 	"agentfleet/adapters"
 	_ "agentfleet/adapters/claude"
+	_ "agentfleet/adapters/codex"
 	_ "agentfleet/adapters/fake"
 	"agentfleet/daemon"
 	"agentfleet/daemon/runner"
@@ -75,8 +76,11 @@ func enroll(args []string) {
 }
 
 func run() {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	observe := fs.Bool("observe", false, "report agent sessions started outside agent-fleet (read-only)")
+	_ = fs.Parse(os.Args[2:])
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	d, err := daemon.New(daemon.Options{Paths: paths(), Version: version, Log: log})
+	d, err := daemon.New(daemon.Options{Paths: paths(), Version: version, Log: log, Observe: *observe})
 	if err != nil {
 		fatal(err)
 	}

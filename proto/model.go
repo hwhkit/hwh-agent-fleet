@@ -152,8 +152,10 @@ type Session struct {
 	Summary         string        `json:"summary,omitempty"`
 	Unread          bool          `json:"unread"`
 	Usage           *Usage        `json:"usage,omitempty"`
-	CreatedAt       time.Time     `json:"created_at"`
-	UpdatedAt       time.Time     `json:"updated_at"`
+	// GitSummary is the workdir's git state after the latest turn (V0.3).
+	GitSummary *GitSummaryBody `json:"git_summary,omitempty"`
+	CreatedAt  time.Time       `json:"created_at"`
+	UpdatedAt  time.Time       `json:"updated_at"`
 }
 
 // Attention is derived, never stored.

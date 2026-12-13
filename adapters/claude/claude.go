@@ -42,7 +42,7 @@ func (*Adapter) Kind() proto.AgentKind { return proto.AgentClaudeCode }
 
 func (*Adapter) Capabilities() adapters.Capabilities {
 	return adapters.Capabilities{Resume: true, Interrupt: true, Approvals: adapters.ApprovalsNone,
-		StructuredOutput: true, PlanUpdates: true, Usage: true, Observe: false, Interactive: true}
+		StructuredOutput: true, PlanUpdates: true, Usage: true, Observe: true, Interactive: true}
 }
 
 // Detect finds `claude` on PATH and reads its version. Login state is left
@@ -161,11 +161,6 @@ func (*Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapte
 		res.Outcome, res.Summary = proto.OutcomeError, "claude exited without a result: "+msg
 	}
 	return res, nil
-}
-
-// Discover: M2 reads ~/.claude/projects/*/*.jsonl (read-only).
-func (*Adapter) Discover(context.Context) ([]proto.ObservedSession, error) {
-	return nil, adapters.ErrUnsupported
 }
 
 // ---------------------------------------------------------------------------

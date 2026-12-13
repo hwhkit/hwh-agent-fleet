@@ -8,6 +8,7 @@ package fake
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"time"
@@ -28,7 +29,7 @@ func (Adapter) Kind() proto.AgentKind { return Kind }
 
 func (Adapter) Capabilities() adapters.Capabilities {
 	return adapters.Capabilities{Resume: true, Interrupt: true, Approvals: adapters.ApprovalsNative,
-		StructuredOutput: true, PlanUpdates: true}
+		StructuredOutput: true, PlanUpdates: true, Observe: true}
 }
 
 // Detect only advertises the fake agent when AGENT_FLEET_FAKE=1, so production
@@ -40,8 +41,19 @@ func (Adapter) Detect(context.Context) (*proto.AgentInstall, error) {
 	return &proto.AgentInstall{Kind: Kind, Version: "1.0.0", Path: "builtin"}, nil
 }
 
+// Discover returns the sessions listed in the JSON file named by
+// AGENT_FLEET_FAKE_OBSERVED (tests use it to simulate passive observation).
 func (Adapter) Discover(context.Context) ([]proto.ObservedSession, error) {
-	return nil, adapters.ErrUnsupported
+	path := os.Getenv("AGENT_FLEET_FAKE_OBSERVED")
+	if os.Getenv("AGENT_FLEET_FAKE") != "1" || path == "" {
+		return nil, adapters.ErrUnsupported
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil
+	}
+	var list []proto.ObservedSession
+	return list, json.Unmarshal(b, &list)
 }
 
 func (Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapters.EventSink, ctl <-chan adapters.Control) (adapters.TurnResult, error) {

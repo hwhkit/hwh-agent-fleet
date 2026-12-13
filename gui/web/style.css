@@ -142,3 +142,7 @@ button.estop.engaged { background: var(--error); color: #fff; }
   background: var(--error-bg); color: var(--error); border-bottom: 1px solid var(--error); font-weight: 600; }
 .preview { border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 12px 8px; margin-top: 12px; max-height: 240px; overflow: auto; }
 .preview ul { margin: 4px 0; padding-left: 18px; font-size: 13px; }
+
+/* V0.3: observed sessions + git summary */
+.b-observed { color: var(--muted); background: transparent; border: 1px solid var(--line); }
+.git { color: var(--muted); font-size: 12px; margin-left: 4px; }

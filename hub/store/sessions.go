@@ -13,15 +13,15 @@ import (
 
 const sessionCols = `id, node_id, project_id, agent_kind, goal_group_id, dispatch_id, origin, title, state,
 	state_version, autonomy, native_session_id, workdir, worktree, last_turn_outcome, summary, unread, usage,
-	created_at, updated_at`
+	created_at, updated_at, git_summary`
 
 func scanSession(r scanner) (proto.Session, error) {
 	var s proto.Session
-	var goal, dsp, native, wt, usage sql.NullString
+	var goal, dsp, native, wt, usage, git sql.NullString
 	var created, updated string
 	err := r.Scan(&s.ID, &s.NodeID, &s.ProjectID, &s.AgentKind, &goal, &dsp, &s.Origin, &s.Title, &s.State,
 		&s.StateVersion, &s.Autonomy, &native, &s.Workdir, &wt, &s.LastTurnOutcome, &s.Summary, &s.Unread, &usage,
-		&created, &updated)
+		&created, &updated, &git)
 	if err != nil {
 		return s, err
 	}
@@ -33,6 +33,10 @@ func scanSession(r scanner) (proto.Session, error) {
 	if usage.Valid {
 		s.Usage = &proto.Usage{}
 		_ = json.Unmarshal([]byte(usage.String), s.Usage)
+	}
+	if git.Valid {
+		s.GitSummary = &proto.GitSummaryBody{}
+		_ = json.Unmarshal([]byte(git.String), s.GitSummary)
 	}
 	s.CreatedAt, s.UpdatedAt = parseTime(created), parseTime(updated)
 	return s, nil
@@ -47,10 +51,10 @@ func (t *txn) session(id string) (proto.Session, error) {
 }
 
 func (t *txn) insertSession(s proto.Session) error {
-	_, err := t.exec(`INSERT INTO sessions(`+sessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := t.exec(`INSERT INTO sessions(`+sessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.ID, s.NodeID, s.ProjectID, s.AgentKind, nullStr(s.GoalGroupID), nullStr(s.DispatchID), s.Origin, s.Title,
 		s.State, s.StateVersion, s.Autonomy, nullStr(s.NativeSessionID), s.Workdir, nil, s.LastTurnOutcome,
-		s.Summary, s.Unread, nil, s.CreatedAt.Format(time.RFC3339Nano), s.UpdatedAt.Format(time.RFC3339Nano))
+		s.Summary, s.Unread, nil, s.CreatedAt.Format(time.RFC3339Nano), s.UpdatedAt.Format(time.RFC3339Nano), nil)
 	if err != nil {
 		return err
 	}
@@ -60,7 +64,10 @@ func (t *txn) insertSession(s proto.Session) error {
 // saveSession writes all mutable fields and emits a change.
 func (t *txn) saveSession(s *proto.Session) error {
 	s.UpdatedAt = time.Now().UTC()
-	var wt, usage any
+	var wt, usage, git any
+	if s.GitSummary != nil {
+		git = mustJSON(s.GitSummary)
+	}
 	if s.Worktree != nil {
 		wt = mustJSON(s.Worktree)
 	}
@@ -68,9 +75,9 @@ func (t *txn) saveSession(s *proto.Session) error {
 		usage = mustJSON(s.Usage)
 	}
 	_, err := t.exec(`UPDATE sessions SET state = ?, state_version = ?, native_session_id = ?, workdir = ?, worktree = ?,
-		last_turn_outcome = ?, summary = ?, unread = ?, usage = ?, title = ?, updated_at = ? WHERE id = ?`,
+		last_turn_outcome = ?, summary = ?, unread = ?, usage = ?, title = ?, updated_at = ?, git_summary = ? WHERE id = ?`,
 		s.State, s.StateVersion, nullStr(s.NativeSessionID), s.Workdir, wt, s.LastTurnOutcome, s.Summary, s.Unread,
-		usage, s.Title, s.UpdatedAt.Format(time.RFC3339Nano), s.ID)
+		usage, s.Title, s.UpdatedAt.Format(time.RFC3339Nano), git, s.ID)
 	if err != nil {
 		return err
 	}

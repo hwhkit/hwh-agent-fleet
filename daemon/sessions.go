@@ -90,7 +90,13 @@ func (m *SessionManager) handle(cmd proto.CommandPayload) {
 		}
 		done()
 	case *proto.NodeConfigureBody:
-		done() // labels are hub-side; heartbeat/observe are applied on next connect (M2)
+		if b.Observe != nil {
+			if err := d.setObserve(*b.Observe); err != nil {
+				reject(proto.ErrInternal, "persist observe: %v", err)
+				return
+			}
+		}
+		done() // labels are hub-side; heartbeat applies on the next connect
 	case *proto.EmptyBody:
 		switch cmd.Kind {
 		case proto.CmdSessionInterrupt:

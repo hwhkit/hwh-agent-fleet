@@ -52,6 +52,10 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	if err := migrate(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
 	var n int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_version`).Scan(&n); err != nil {
 		db.Close()
@@ -67,6 +71,28 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 }
 
 func (s *SQLite) Close() error { return s.db.Close() }
+
+// addedColumns are columns introduced after v0.1. schema.sql only creates
+// missing tables, so existing databases get them via ALTER TABLE here.
+// Additive and idempotent: safe on every start.
+var addedColumns = []struct{ table, column, ddl string }{
+	{"sessions", "git_summary", "TEXT"}, // V0.3
+}
+
+func migrate(ctx context.Context, db *sql.DB) error {
+	for _, c := range addedColumns {
+		var n int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := db.ExecContext(ctx, `ALTER TABLE `+c.table+` ADD COLUMN `+c.column+` `+c.ddl); err != nil {
+				return fmt.Errorf("add %s.%s: %w", c.table, c.column, err)
+			}
+		}
+	}
+	return nil
+}
 
 // SetNotifiers registers callbacks fired after commit: onChange when the change
 // feed grew, onCommand when commands were enqueued for a node.
