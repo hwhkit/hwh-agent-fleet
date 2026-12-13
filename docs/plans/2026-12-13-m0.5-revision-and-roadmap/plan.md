@@ -2,7 +2,8 @@
 title: M0.5 修订收口计划与 M1–M3 分阶段实施路线图
 category: plan
 date: 2026-12-13
-status: review
+status: superseded
+superseded_by: "plans/2026-12-13-v0.1-v0.4-release-roadmap/plan.md"
 milestone: M0.5
 ---
 

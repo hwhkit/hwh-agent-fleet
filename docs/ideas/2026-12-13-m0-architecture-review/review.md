@@ -2,7 +2,7 @@
 title: M0 基线架构评审观点与 20 项问题剖析
 category: idea
 date: 2026-12-13
-status: review
+status: archived
 milestone: M0.5
 ---
 

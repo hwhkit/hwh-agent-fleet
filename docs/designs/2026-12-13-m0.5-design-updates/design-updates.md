@@ -2,7 +2,7 @@
 title: M0.5 详细设计修订案（协议 / 状态机 / 数据模型 / 跨平台 / GUI 规格）
 category: design
 date: 2026-12-13
-status: review
+status: archived
 milestone: M0.5
 supersedes: ""
 ---
