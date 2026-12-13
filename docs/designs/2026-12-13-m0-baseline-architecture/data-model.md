@@ -1,3 +1,11 @@
+---
+title: agent-fleet 数据模型（M0 标准基线）
+category: design
+date: 2026-12-13
+status: active
+milestone: M0
+---
+
 # 数据模型
 
 Go 定义见 `proto/model.go`；Hub 物理表见 `hub/store/schema.sql`。

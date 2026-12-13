@@ -1,5 +1,6 @@
-// Command fsmdoc regenerates the state machine section of docs/state-machines.md
-// from the tables in package proto. Run from the repo root: go run ./cmd/fsmdoc
+// Command fsmdoc regenerates the state machine section of the latest dated
+// docs/designs/YYYY-MM-DD-*/state-machines.md from the tables in package proto.
+// Run from the repo root: go run ./cmd/fsmdoc
 package main
 
 import (
@@ -10,9 +11,15 @@ import (
 )
 
 func main() {
-	path := "docs/state-machines.md"
+	var path string
 	if len(os.Args) > 1 {
 		path = os.Args[1]
+	} else {
+		var err error
+		path, err = proto.LatestStateMachineDoc("docs")
+		if err != nil {
+			fail(err)
+		}
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {

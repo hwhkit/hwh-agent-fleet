@@ -6,17 +6,22 @@
 GUI (Web/Tauri) ──HTTPS/WSS──▶ Hub (公网 VPS) ◀──出站 WSS── fleet-daemon × N ──▶ runner ──▶ Agent CLI
 ```
 
-## 标准文档（先读这些）
+## 文档体系与标准（先读 `docs/README.md`）
+
+文档按 **想法（`ideas/`）/ 计划（`plans/`）/ 设计（`designs/`）** 三分类管理，每个子文件夹均带 `YYYY-MM-DD-<topic>` 日期前缀，完整管理规范与实时生效索引见 **[docs/README.md](docs/README.md)**。
+
+当前生效的核心设计文档（M0 基线）：
 
 | 文档 | 内容 |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | 组件、关键决策（ADR）、流程、最小侵入规则、安全模型、里程碑 |
-| [docs/data-model.md](docs/data-model.md) | 五层组织、实体、ID 规范、自治档位覆盖链 |
-| [docs/protocol.md](docs/protocol.md) | 信封、握手、可靠指令/事件流、消息目录、GUI API、同步、纳管 |
-| [docs/state-machines.md](docs/state-machines.md) | Session / Command / Approval / NodeAdmin / Connection / EnrollToken / Upgrade 状态机（从代码生成） |
-| [docs/adapters.md](docs/adapters.md) | Adapter 接口、runner 本地协议、各 Agent 映射 |
+| [docs/README.md](docs/README.md) | 文档管理规范、生命周期、Frontmatter 模板与总索引 |
+| [architecture.md](docs/designs/2026-12-13-m0-baseline-architecture/architecture.md) | 组件、关键决策（ADR）、流程、最小侵入规则、安全模型、里程碑 |
+| [data-model.md](docs/designs/2026-12-13-m0-baseline-architecture/data-model.md) | 五层组织、实体、ID 规范、自治档位覆盖链 |
+| [protocol.md](docs/designs/2026-12-13-m0-baseline-architecture/protocol.md) | 信封、握手、可靠指令/事件流、消息目录、GUI API、同步、纳管 |
+| [state-machines.md](docs/designs/2026-12-13-m0-baseline-architecture/state-machines.md) | Session / Command / Approval / NodeAdmin / Connection / EnrollToken / Upgrade 状态机（从代码生成） |
+| [adapters.md](docs/designs/2026-12-13-m0-baseline-architecture/adapters.md) | Adapter 接口、runner 本地协议、各 Agent 映射 |
 
-**唯一真相是 [proto/](proto/)**：协议类型、枚举和状态机表都定义在这里，文档里的状态机图从它生成。
+**唯一真相是 [proto/](proto/)**：协议类型、枚举和状态机表都定义在这里，文档里的状态机图由 `go run ./cmd/fsmdoc` 自动更新到最新日期设计目录。
 
 ## 目录
 
@@ -28,7 +33,7 @@ adapters/   Agent 适配器接口 + claude
 cmd/        fleet-hub / fleet-daemon / fsmdoc
 gui/        Web 控制台（M1）
 deploy/     部署模板（M1）
-docs/       标准文档
+docs/       文档体系（ideas / plans / designs 按日期目录管理，见 docs/README.md）
 ```
 
 ## 开发
@@ -37,7 +42,7 @@ docs/       标准文档
 
 ```sh
 go test ./...                          # 含状态机文档一致性检查
-go run ./cmd/fsmdoc                    # 修改 proto/states.go 后重新生成 docs/state-machines.md
+go run ./cmd/fsmdoc                    # 修改 proto/states.go 后同步最新日期目录的 state-machines.md
 go run ./cmd/fleet-daemon doctor       # 查看本机路径与探测到的 Agent
 go run ./cmd/fleet-hub -listen :8080   # 启动 Hub 骨架（API 目前返回 not implemented）
 ```

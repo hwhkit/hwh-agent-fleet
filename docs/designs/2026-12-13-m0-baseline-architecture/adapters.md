@@ -1,3 +1,11 @@
+---
+title: Adapter 契约与 Runner 本地协议（M0 标准基线）
+category: design
+date: 2026-12-13
+status: active
+milestone: M0
+---
+
 # Adapter 契约与 Runner 本地协议
 
 Go 接口见 `adapters/adapter.go` 与 `daemon/runner/`。

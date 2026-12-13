@@ -149,7 +149,11 @@ func TestResolveAutonomy(t *testing.T) {
 }
 
 func TestStateMachineDocsInSync(t *testing.T) {
-	b, err := os.ReadFile("../docs/state-machines.md")
+	path, err := LatestStateMachineDoc("../docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +162,7 @@ func TestStateMachineDocsInSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	if normalize(string(b)) != normalize(want) {
-		t.Fatal("docs/state-machines.md is stale: run `go run ./cmd/fsmdoc`")
+		t.Fatalf("%s is stale: run `go run ./cmd/fsmdoc`", path)
 	}
 }
 

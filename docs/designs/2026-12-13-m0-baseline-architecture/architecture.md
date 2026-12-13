@@ -1,6 +1,14 @@
+---
+title: agent-fleet 总体架构（M0 标准基线）
+category: design
+date: 2026-12-13
+status: active
+milestone: M0
+---
+
 # agent-fleet 总体架构
 
-> 状态：**v1 草案（标准基线）**。本文件与 `docs/data-model.md`、`docs/protocol.md`、`docs/state-machines.md`、`docs/adapters.md` 共同构成项目的“标准”。
+> 状态：**v1 草案（标准基线）**。本文件与同目录 `data-model.md`、`protocol.md`、`state-machines.md`、`adapters.md` 共同构成项目 M0 阶段的“标准”（文档管理体系与最新索引见 `docs/README.md`）。
 > 代码层面的唯一真相是 `proto/` 包；文档中的状态机图由 `go run ./cmd/fsmdoc` 从代码生成，CI 测试保证二者一致。
 
 ## 1. 目标与非目标

@@ -1,3 +1,11 @@
+---
+title: agent-fleet 状态机规范（M0 标准基线）
+category: design
+date: 2026-12-13
+status: active
+milestone: M0
+---
+
 # 状态机规范
 
 所有状态机都以**声明式表**的形式定义在 `proto/states.go`。Hub、Daemon、Runner 用同一份表校验迁移，本页下半部分的图和表由 `go run ./cmd/fsmdoc` 从代码生成；`TestStateMachineDocsInSync` 在两者不一致时让测试失败。
