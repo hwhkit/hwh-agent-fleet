@@ -186,6 +186,9 @@ sequenceDiagram
 | GET | `/v1/api/sessions/{id}` `/sessions/{id}/turns` `/sessions/{id}/messages?turn=` | 详情 |
 | GET | `/v1/api/inbox` | 按注意力分桶的计数与列表 |
 | POST | `/v1/api/dispatches` | 派发：`{id?, instruction, target, autonomy?, goal_group_id?, workdir_mode?, ttl_sec?}`。`ttl_sec` 省略表示一直等节点上线；过期后指令变为 `expired`，会话变为 `failed`。离线不算跳过原因；被跳过的节点（已隔离、未安装该 Agent、项目在该节点没有检出位置）在 `skipped[]` 中返回 |
+| POST | `/v1/api/dispatches/preview` | 派发预演（V0.2）：请求体同派发，不写库；返回 `{targets[{node_id,node_name,presence,workdir}], skipped[], autonomy, truncated}`，GUI 先预览再确认 |
+| POST | `/v1/api/dispatches/{id}/stop` | 停止一次派发产生的全部会话（`pending` 的由 Hub 直接取消），返回 `{dispatch_id, stopping[]}` |
+| GET/POST | `/v1/api/emergency-stop` | 急停开关 `{engaged, reason?}`：启用时立即停止所有活跃托管会话，并让派发与追加指令返回 `403 forbidden`（`details.reason = emergency_stop`），直到解除。状态以 `entity = setting`、`entity_id = emergency_stop` 进入变更流，并包含在快照的 `emergency` 字段中 |
 | POST | `/v1/api/sessions/{id}/messages` | 追加指令；已有排队或执行中的回合时返回 `409 conflict`（`details.reason = turn_in_flight`） |
 | POST | `/v1/api/sessions/{id}/interrupt` `/stop` `/resume` `/read` | 控制（`/adopt` 在 M2）。对 `pending` 会话执行 stop 由 Hub 直接取消，不会下发到节点 |
 | POST | `/v1/api/approvals/{id}/decision` | `{decision, note?}` |
@@ -224,6 +227,6 @@ sequenceDiagram
 
 1. 操作员 `POST /v1/api/enroll-tokens {machine_group_ids, labels, ttl}` → `{token, install_command}`。
 2. 目标机执行一键脚本：下载 daemon → `fleet-daemon enroll --hub https://… --token …`。
-3. daemon 本地生成 Ed25519 密钥 → `POST /v1/enroll {token, public_key, hostname, os, arch, daemon_version}` → `{node_id, hub_url, heartbeat_sec}`。
+3. daemon 本地生成 Ed25519 密钥 → `POST /v1/enroll {token, public_key, hostname, os, arch, daemon_version}` → `{node_id, hub_url, heartbeat_sec}`。该接口按来源 IP 限流（默认每分钟 10 次，`fleet-hub -enroll-rate`），超出返回 `429 rate_limited` 与 `Retry-After`。
 4. 写入 `daemon.json` 与 `node.key` → 安装用户态自启动 → 首次连接。
 5. 令牌一次性；Hub 只保存其 SHA-256。

@@ -3,6 +3,7 @@ package daemon
 import (
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,6 +65,21 @@ func TestReconcileOnDaemonStart(t *testing.T) {
 		if got != c.want || attach != c.attach {
 			t.Errorf("%+v alive=%v: got %s/%v", c.meta, c.alive, got, attach)
 		}
+	}
+}
+
+func TestFilterEnv(t *testing.T) {
+	env := []string{"PATH=/bin", "FLEET_ADMIN_TOKEN=x", "AWS_SECRET_ACCESS_KEY=y", "DB_SECRET=z", "ANTHROPIC_API_KEY=k"}
+	got := Policy{}.FilterEnv(env) // defaults
+	if strings.Join(got, ",") != "PATH=/bin,AWS_SECRET_ACCESS_KEY=y,DB_SECRET=z,ANTHROPIC_API_KEY=k" {
+		t.Fatalf("default deny: %v", got)
+	}
+	got = Policy{EnvDeny: []string{"AWS_*", "*_SECRET"}}.FilterEnv(env)
+	if strings.Join(got, ",") != "PATH=/bin,FLEET_ADMIN_TOKEN=x,ANTHROPIC_API_KEY=k" {
+		t.Fatalf("custom deny: %v", got)
+	}
+	if got = (Policy{EnvDeny: []string{}}).FilterEnv(env); len(got) != len(env) {
+		t.Fatalf("explicit empty list must disable filtering: %v", got)
 	}
 }
 

@@ -184,12 +184,15 @@ func TestEndToEnd(t *testing.T) {
 	e.do("POST", "/v1/api/projects", proto.CreateProjectRequest{Name: "demo",
 		Locations: []proto.ProjectLocation{{NodeID: cfg.NodeID, Path: work}}}, &proj)
 
+	dreq := func(instr string, autonomy proto.Autonomy) proto.CreateDispatchRequest {
+		return proto.CreateDispatchRequest{Instruction: instr, Autonomy: autonomy,
+			GoalGroupID: goal.ID, Target: proto.TargetSelector{MachineGroupIDs: []string{grp.ID}, AgentKind: fake.Kind,
+				ProjectID: proj.ID}}
+	}
 	dispatch := func(instr string, autonomy proto.Autonomy) proto.Session {
 		t.Helper()
 		var resp proto.CreateDispatchResponse
-		e.do("POST", "/v1/api/dispatches", proto.CreateDispatchRequest{Instruction: instr, Autonomy: autonomy,
-			GoalGroupID: goal.ID, Target: proto.TargetSelector{MachineGroupIDs: []string{grp.ID}, AgentKind: fake.Kind,
-				ProjectID: proj.ID}}, &resp)
+		e.do("POST", "/v1/api/dispatches", dreq(instr, autonomy), &resp)
 		if len(resp.Sessions) != 1 {
 			t.Fatalf("dispatch: %+v", resp)
 		}
@@ -365,6 +368,43 @@ func TestEndToEnd(t *testing.T) {
 
 	// 13. GUI stream auth (U-03): single-use tickets, no tokens in URLs.
 	e.checkStreamAuth(cursor)
+
+	// 14. V0.2 fleet operations: preview, batch stop, emergency stop.
+	var pv proto.DispatchPreview
+	e.do("POST", "/v1/api/dispatches/preview", dreq("preview only", ""), &pv)
+	if len(pv.Targets) != 1 || pv.Targets[0].NodeID != cfg.NodeID || pv.Targets[0].Presence != proto.PresenceOnline ||
+		pv.Targets[0].Workdir != work || pv.Autonomy != proto.AutonomyFullAuto {
+		t.Fatalf("preview: %+v", pv)
+	}
+	s5 := dispatch("sleep long in a batch", "")
+	e.waitState(s5.ID, proto.SessionRunning)
+	var sr proto.StopDispatchResponse
+	e.do("POST", "/v1/api/dispatches/"+s5.DispatchID+"/stop", nil, &sr)
+	if len(sr.Stopping) != 1 || sr.Stopping[0] != s5.ID {
+		t.Fatalf("stop dispatch: %+v", sr)
+	}
+	e.waitState(s5.ID, proto.SessionStopped)
+
+	var es proto.EmergencyState
+	e.do("POST", "/v1/api/emergency-stop", proto.EmergencyStopRequest{Engaged: true, Reason: "drill"}, &es)
+	if !es.Engaged || es.Stopped != 2 { // s1 and s3 are idle
+		t.Fatalf("emergency: %+v", es)
+	}
+	e.waitState(s1.ID, proto.SessionStopped)
+	e.waitState(s3.ID, proto.SessionStopped)
+	if code := e.do("POST", "/v1/api/dispatches", dreq("blocked", ""), nil); code != http.StatusForbidden {
+		t.Fatalf("dispatch during emergency stop: want 403, got %d", code)
+	}
+	var snap proto.Snapshot
+	e.do("GET", "/v1/api/snapshot", nil, &snap)
+	if !snap.Emergency.Engaged || snap.Emergency.Reason != "drill" {
+		t.Fatalf("snapshot emergency: %+v", snap.Emergency)
+	}
+	e.do("POST", "/v1/api/emergency-stop", proto.EmergencyStopRequest{Engaged: false}, &es)
+	var pv2 proto.DispatchPreview
+	if e.do("POST", "/v1/api/dispatches/preview", dreq("after release", ""), &pv2); len(pv2.Targets) != 1 {
+		t.Fatalf("preview after release: %+v", pv2)
+	}
 
 	// Clean shutdown: stop remaining sessions so runners exit.
 	for _, id := range []string{s1.ID, s3.ID} {
