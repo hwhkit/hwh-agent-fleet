@@ -225,7 +225,7 @@ const MaxEnrollUses = 1000
 type CreateEnrollTokenResponse struct {
 	Token          string            `json:"token"` // shown once
 	ExpiresAt      time.Time         `json:"expires_at"`
-	InstallCommand map[string]string `json:"install_command"` // keyed by os: linux|darwin|windows
+	InstallCommand map[string]string `json:"install_command"`    // keyed by os: linux|darwin|windows
 	MaxUses        int               `json:"max_uses,omitempty"` // V0.7
 }
 
