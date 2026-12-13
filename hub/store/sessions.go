@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -196,33 +197,142 @@ func (s *SQLite) CreateDispatch(ctx context.Context, req proto.CreateDispatchReq
 			return err
 		}
 		resp.Dispatch = d
-		for _, p := range plans {
-			sess := proto.Session{ID: proto.NewID(proto.PrefixSession), NodeID: p.NodeID, ProjectID: project.ID,
-				AgentKind: req.Target.AgentKind, GoalGroupID: req.GoalGroupID, DispatchID: d.ID,
-				Origin: proto.OriginManaged, Title: titleOf(req.Instruction), State: proto.SessionPending,
-				Autonomy: autonomy, Workdir: p.Workdir, CreatedAt: nowT, UpdatedAt: nowT}
-			if err := t.insertSession(sess); err != nil {
-				return err
-			}
-			turnID := proto.NewID(proto.PrefixTurn)
-			cmd, err := proto.NewCommand(proto.CmdSessionStart, sess.ID, proto.SessionStartBody{
-				AgentKind: sess.AgentKind, Project: proto.ProjectRef{ID: project.ID, VCSRemote: project.VCSRemote, Path: p.Workdir},
-				WorkdirMode: req.WorkdirMode, TurnID: turnID, Instruction: req.Instruction, Autonomy: autonomy})
-			if err != nil {
-				return err
-			}
-			cmd.Deadline = deadline
-			if err := t.insertTurn(proto.Turn{ID: turnID, SessionID: sess.ID, Index: 1, CommandID: cmd.CommandID, Input: req.Instruction}); err != nil {
-				return err
-			}
-			if _, err := t.enqueueCommand(p.NodeID, cmd); err != nil {
-				return err
-			}
-			resp.Sessions = append(resp.Sessions, sess)
+		if resp.Sessions, err = t.startSessions(d, req, project, autonomy, plans, deadline); err != nil {
+			return err
 		}
 		return t.audit(actor, "dispatch.created", proto.EntityDispatch, d.ID, map[string]any{"sessions": len(resp.Sessions)})
 	})
 	return resp, err
+}
+
+// startSessions creates one pending session per planned node with its first
+// turn and queues the start command.
+func (t *txn) startSessions(d proto.Dispatch, req proto.CreateDispatchRequest, project proto.Project, autonomy proto.Autonomy,
+	plans []proto.DispatchTarget, deadline *time.Time) ([]proto.Session, error) {
+	var out []proto.Session
+	nowT := time.Now().UTC()
+	for _, p := range plans {
+		sess := proto.Session{ID: proto.NewID(proto.PrefixSession), NodeID: p.NodeID, ProjectID: project.ID,
+			AgentKind: req.Target.AgentKind, GoalGroupID: req.GoalGroupID, DispatchID: d.ID,
+			Origin: proto.OriginManaged, Title: titleOf(req.Instruction), State: proto.SessionPending,
+			Autonomy: autonomy, Workdir: p.Workdir, CreatedAt: nowT, UpdatedAt: nowT}
+		if err := t.insertSession(sess); err != nil {
+			return nil, err
+		}
+		turnID := proto.NewID(proto.PrefixTurn)
+		cmd, err := proto.NewCommand(proto.CmdSessionStart, sess.ID, proto.SessionStartBody{
+			AgentKind: sess.AgentKind, Project: proto.ProjectRef{ID: project.ID, VCSRemote: project.VCSRemote, Path: p.Workdir},
+			WorkdirMode: req.WorkdirMode, TurnID: turnID, Instruction: req.Instruction, Autonomy: autonomy})
+		if err != nil {
+			return nil, err
+		}
+		cmd.Deadline = deadline
+		if err := t.insertTurn(proto.Turn{ID: turnID, SessionID: sess.ID, Index: 1, CommandID: cmd.CommandID, Input: req.Instruction}); err != nil {
+			return nil, err
+		}
+		if _, err := t.enqueueCommand(p.NodeID, cmd); err != nil {
+			return nil, err
+		}
+		out = append(out, sess)
+	}
+	return out, nil
+}
+
+// RetryDispatch runs a dispatch's instruction again (V0.7, see
+// proto.RetryDispatchRequest). The new sessions join the same dispatch.
+func (s *SQLite) RetryDispatch(ctx context.Context, id string, nodeIDs []string, actor string) (proto.CreateDispatchResponse, error) {
+	var resp proto.CreateDispatchResponse
+	err := s.tx(ctx, func(t *txn) error {
+		if err := t.checkEmergency(); err != nil {
+			return err
+		}
+		var prev proto.CreateDispatchResponse
+		if err := t.loadDispatchResponse(id, &prev); err != nil {
+			if isNoRows(err) {
+				return notFound("dispatch", id)
+			}
+			return err
+		}
+		// The latest session per node tells what happened there last.
+		latest := map[string]proto.Session{}
+		for _, sess := range prev.Sessions {
+			if l, ok := latest[sess.NodeID]; !ok || sess.CreatedAt.After(l.CreatedAt) {
+				latest[sess.NodeID] = sess
+			}
+		}
+		if len(nodeIDs) == 0 {
+			for n, sess := range latest {
+				if sess.State == proto.SessionFailed || sess.State == proto.SessionLost {
+					nodeIDs = append(nodeIDs, n)
+				}
+			}
+			sort.Strings(nodeIDs)
+		}
+		if len(nodeIDs) == 0 {
+			return &proto.APIError{Code: proto.ErrConflict, Message: "nothing to retry: no failed or lost session in this dispatch"}
+		}
+		projectID := prev.Dispatch.Target.ProjectID
+		for _, n := range nodeIDs {
+			if l, ok := latest[n]; ok && l.ProjectID != "" {
+				projectID = l.ProjectID // follows a merge of the project
+			}
+		}
+		d := prev.Dispatch
+		req := proto.CreateDispatchRequest{ID: d.ID, Instruction: d.Instruction, Autonomy: d.Autonomy, WorkdirMode: d.WorkdirMode,
+			GoalGroupID: d.GoalGroupID, Target: proto.TargetSelector{NodeIDs: nodeIDs, AgentKind: d.Target.AgentKind, ProjectID: projectID}}
+		if req.WorkdirMode == "" {
+			req.WorkdirMode = proto.WorkdirInPlace
+		}
+		dp, err := t.planDispatch(req)
+		if err != nil {
+			return err
+		}
+		resp.Dispatch, resp.Skipped = d, dp.preview.Skipped
+		if len(dp.preview.Targets) == 0 {
+			return &proto.APIError{Code: proto.ErrUnsupported, Message: "no node can run the retry",
+				Details: map[string]any{"skipped": resp.Skipped}}
+		}
+		if resp.Sessions, err = t.startSessions(d, req, dp.project, dp.preview.Autonomy, dp.preview.Targets, nil); err != nil {
+			return err
+		}
+		return t.audit(actor, "dispatch.retry", proto.EntityDispatch, d.ID, map[string]any{"sessions": len(resp.Sessions)})
+	})
+	return resp, err
+}
+
+// UpdateSession files a session under a goal or renames it (V0.7). Neither
+// is activity, so updated_at stays. Observed sessions take their title from
+// the native session, so only managed ones can be renamed.
+func (s *SQLite) UpdateSession(ctx context.Context, id string, req proto.UpdateSessionRequest) (proto.Session, error) {
+	var sess proto.Session
+	err := s.tx(ctx, func(t *txn) (err error) {
+		if sess, err = t.session(id); err != nil {
+			return err
+		}
+		if req.Title != nil {
+			if sess.Origin != proto.OriginManaged {
+				return &proto.APIError{Code: proto.ErrConflict, Message: "observed sessions take their title from the agent"}
+			}
+			title := strings.TrimSpace(*req.Title)
+			if title == "" {
+				return badRequest("title cannot be empty")
+			}
+			sess.Title = titleOf(title)
+		}
+		if req.GoalGroupID != nil {
+			if *req.GoalGroupID != "" {
+				if _, err := t.goalGroup(*req.GoalGroupID); err != nil {
+					return err
+				}
+			}
+			if _, err := t.exec(`UPDATE sessions SET goal_group_id = ? WHERE id = ?`, nullStr(*req.GoalGroupID), id); err != nil {
+				return err
+			}
+			sess.GoalGroupID = *req.GoalGroupID
+		}
+		return t.saveSessionAt(&sess, sess.UpdatedAt)
+	})
+	return sess, err
 }
 
 func (t *txn) loadDispatchResponse(id string, resp *proto.CreateDispatchResponse) error {

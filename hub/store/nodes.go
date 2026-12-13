@@ -388,6 +388,36 @@ func (s *SQLite) CreateGoalGroup(ctx context.Context, req proto.CreateGoalGroupR
 	return g, err
 }
 
+// UpdateGoalGroup edits or archives a goal group (V0.7).
+func (s *SQLite) UpdateGoalGroup(ctx context.Context, id string, req proto.UpdateGoalGroupRequest) (proto.GoalGroup, error) {
+	var g proto.GoalGroup
+	err := s.tx(ctx, func(t *txn) (err error) {
+		if g, err = t.goalGroup(id); err != nil {
+			return err
+		}
+		if req.Name != nil {
+			if g.Name = strings.TrimSpace(*req.Name); g.Name == "" {
+				return badRequest("name cannot be empty")
+			}
+		}
+		if req.Description != nil {
+			g.Description = *req.Description
+		}
+		if req.DefaultAutonomy != nil {
+			g.DefaultAutonomy = *req.DefaultAutonomy
+		}
+		if req.Archived != nil {
+			g.Archived = *req.Archived
+		}
+		if _, err := t.exec(`UPDATE goal_groups SET name = ?, description = ?, default_autonomy = ?, archived = ? WHERE id = ?`,
+			g.Name, g.Description, g.DefaultAutonomy, g.Archived, id); err != nil {
+			return err
+		}
+		return t.change(proto.EntityGoalGroup, id, proto.OpUpsert, g)
+	})
+	return g, err
+}
+
 func (s *SQLite) ListGoalGroups(ctx context.Context) ([]proto.GoalGroup, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, description, default_autonomy, archived, created_at FROM goal_groups ORDER BY created_at`)
 	if err != nil {

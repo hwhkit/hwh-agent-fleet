@@ -461,6 +461,32 @@ func TestEndToEnd(t *testing.T) {
 	// 13. GUI stream auth (U-03): single-use tickets, no tokens in URLs.
 	e.checkStreamAuth(cursor)
 
+	// 13b. V0.7 goals and batches: a failed dispatch is retried in place,
+	// a session is renamed and moved out of its goal, a goal is archived.
+	var failing proto.CreateDispatchResponse
+	e.do("POST", "/v1/api/dispatches", dreq("this will fail", ""), &failing)
+	e.waitState(failing.Sessions[0].ID, proto.SessionFailed)
+	var retry proto.CreateDispatchResponse
+	if code := e.do("POST", "/v1/api/dispatches/"+failing.Dispatch.ID+"/retry", nil, &retry); code != http.StatusCreated ||
+		len(retry.Sessions) != 1 || retry.Sessions[0].DispatchID != failing.Dispatch.ID || retry.Sessions[0].ID == failing.Sessions[0].ID {
+		t.Fatalf("retry: %d %+v", code, retry)
+	}
+	e.waitState(retry.Sessions[0].ID, proto.SessionFailed)
+	title, noGoal := "flaky build", ""
+	var edited proto.Session
+	e.do("PATCH", "/v1/api/sessions/"+retry.Sessions[0].ID, proto.UpdateSessionRequest{Title: &title, GoalGroupID: &noGoal}, &edited)
+	if edited.Title != title || edited.GoalGroupID != "" {
+		t.Fatalf("session edit: %+v", edited)
+	}
+	archived := true
+	var g2 proto.GoalGroup
+	e.do("PATCH", "/v1/api/goal-groups/"+goal.ID, proto.UpdateGoalGroupRequest{Archived: &archived}, &g2)
+	if !g2.Archived {
+		t.Fatalf("goal archive: %+v", g2)
+	}
+	unarchive := false
+	e.do("PATCH", "/v1/api/goal-groups/"+goal.ID, proto.UpdateGoalGroupRequest{Archived: &unarchive}, &g2)
+
 	// 14. V0.2 fleet operations: preview, batch stop, emergency stop.
 	var pv proto.DispatchPreview
 	e.do("POST", "/v1/api/dispatches/preview", dreq("preview only", ""), &pv)

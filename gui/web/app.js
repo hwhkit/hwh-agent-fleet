@@ -39,6 +39,7 @@ const ICONS = {
   back: "M15 6l-6 6 6 6",
   batch: "M4 7h16M4 12h16M4 17h10",
   chevron: "M7 10l5 5 5-5",
+  edit: "M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
   bell: "M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0",
   tools: "M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17v3h3l5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.8-.8-.8-2.8z",
   check: "M5 12.5l4.5 4.5L19 7",
@@ -372,7 +373,22 @@ function renderMachineOptions(q) {
 
 // A session needs the operator when it waits for an approval or input, or
 // when it failed or was lost and nobody has looked at it yet.
-const needsMe = (s) => !isObserved(s) && (attention(s.state) === "waiting" || (attention(s.state) === "error" && s.unread));
+const needsMe = (s) => !isObserved(s) && !superseded.has(s.id) && (attention(s.state) === "waiting" || (attention(s.state) === "error" && s.unread));
+// A batch retried on a machine leaves the earlier attempt behind; only the
+// latest attempt per (batch, machine) can need the operator.
+let superseded = new Set();
+function computeSuperseded() {
+  const latest = new Map();
+  superseded = new Set();
+  for (const s of S.sessions.values()) {
+    if (!s.dispatch_id) continue;
+    const k = s.dispatch_id + "|" + s.node_id, prev = latest.get(k);
+    if (!prev) { latest.set(k, s); continue; }
+    const [older, newer] = new Date(s.created_at) > new Date(prev.created_at) ? [prev, s] : [s, prev];
+    superseded.add(older.id);
+    latest.set(k, newer);
+  }
+}
 const isActive = (s) => !isObserved(s) && ["running", "waiting"].includes(attention(s.state));
 const groupNames = (n) => [...S.mgroups.values()].filter((g) => (g.node_ids || []).includes(n.id)).map((g) => g.name);
 
@@ -675,6 +691,145 @@ async function renameProject() {
   try { await api("PATCH", `/v1/api/projects/${p.id}`, { name: name.trim() }); } catch (e) { toast("重命名失败：" + e.message); }
 }
 
+// ---------------------------------------------------------------- goals
+// A goal groups work across machines and repositories (V0.7). Its page
+// answers "how far along is it, what is stuck, who is on it".
+
+S.showArchived = false;
+const goalSessions = (gid) => [...S.sessions.values()].filter((s) => s.goal_group_id === gid);
+function goalStats(ss) {
+  const done = ss.filter((s) => attention(s.state) === "completed").length;
+  const running = ss.filter((s) => attention(s.state) === "running").length;
+  const needs = ss.filter(needsMe).length;
+  const failed = ss.filter((s) => attention(s.state) === "error").length;
+  return { total: ss.length, done, running, needs, failed };
+}
+const progressBar = (st) => {
+  const pct = (n) => (st.total ? (n / st.total) * 100 : 0);
+  return `<div class="progress" title="完成 ${st.done} / ${st.total}"><span class="p-done" style="width:${pct(st.done)}%"></span><span class="p-run" style="width:${pct(st.running)}%"></span><span class="p-fail" style="width:${pct(st.failed)}%"></span></div>`;
+};
+
+function renderGoals() {
+  const goals = [...S.goals.values()].filter((g) => S.showArchived || !g.archived);
+  const rows = goals.map((g) => ({ g, ss: goalSessions(g.id) })).map(({ g, ss }) => ({ g, ss, st: goalStats(ss),
+    last: ss.reduce((t, s) => (new Date(s.updated_at) > t ? new Date(s.updated_at) : t), new Date(0)) }))
+    .sort((a, b) => b.last - a.last);
+  const archivedCount = [...S.goals.values()].filter((g) => g.archived).length;
+  $("#main").innerHTML = `<div class="page"><header class="page-head"><div class="ph-title"><h1>目标</h1>
+      <p class="sub">${S.goals.size - archivedCount} 个进行中的目标${archivedCount ? ` · ${archivedCount} 个已归档` : ""}</p></div>
+      ${archivedCount ? `<label class="toggle"><input type="checkbox" id="show-archived" ${S.showArchived ? "checked" : ""}>显示已归档</label>` : ""}
+      <button class="primary" data-goal-new>${icon("plus")}新建目标</button></header>
+    <div class="ggrid">${rows.map(({ g, ss, st, last }) => {
+      const machines = new Set(ss.map((s) => s.node_id)).size, projects = new Set(ss.map((s) => s.project_id)).size;
+      return `<button class="gcard ${g.archived ? "archived" : ""}" data-goal="${g.id}">
+        <div class="gc-head"><b>${esc(g.name)}</b>${g.archived ? `<span class="tag">已归档</span>` : ""}<span class="gc-pct">${st.total ? Math.round((st.done / st.total) * 100) : 0}%</span></div>
+        ${g.description ? `<div class="gc-desc">${esc(g.description)}</div>` : ""}
+        ${progressBar(st)}
+        <div class="gc-meta">完成 ${st.done}/${st.total}${st.running ? ` · ${st.running} 进行中` : ""}${st.needs ? ` · <em>${st.needs} 需要处理</em>` : ""}${st.failed ? ` · ${st.failed} 失败` : ""}</div>
+        <div class="gc-foot">${machines} 台机器 · ${projects} 个项目<span>${last.getTime() ? esc(ago(last)) : "尚无任务"}</span></div></button>`;
+    }).join("") || `<div class="list-empty">还没有目标。目标把多台机器、多个仓库上的任务归到一起，便于看进度。</div>`}</div></div>`;
+}
+
+function openGoal(id) {
+  S.view = "goal";
+  S.goalId = id;
+  S.selected = null;
+  render();
+}
+
+function renderGoal() {
+  const g = S.goals.get(S.goalId);
+  if (!g) { S.view = "goals"; return renderGoals(); }
+  const ss = goalSessions(g.id).sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
+  const st = goalStats(ss);
+  const row = (s) => `<button class="prow" data-session="${s.id}">
+      <span class="pr-name"><span class="sd ${attention(s.state)}"></span><b>${esc(s.title || "(无标题)")}</b></span>
+      <span class="pr-meta">${esc(nodeName(s.node_id))} · ${esc(projectName(s.project_id))}</span><span class="pr-state">${statePill(s)}</span>
+      <span class="pr-when">${esc(ago(s.updated_at))}</span></button>`;
+  const sections = [
+    ["需要处理", ss.filter(needsMe)],
+    ["进行中", ss.filter((s) => attention(s.state) === "running")],
+    ["失败与中断", ss.filter((s) => attention(s.state) === "error" && !needsMe(s))],
+    ["已完成", ss.filter((s) => attention(s.state) === "completed")],
+  ].filter(([, list]) => list.length);
+  const byMachine = {};
+  for (const s of ss) byMachine[s.node_id] = (byMachine[s.node_id] || 0) + 1;
+  $("#main").innerHTML = `<div class="page"><header class="page-head"><div class="ph-title"><p class="crumb"><a href="#" data-view="goals">目标</a> ›</p>
+      <h1>${esc(g.name)}${g.archived ? ` <span class="tag">已归档</span>` : ""}</h1><p class="sub">${esc(g.description || "")}</p></div>
+      <button data-goal-edit>编辑</button><button data-goal-archive>${g.archived ? "取消归档" : "归档"}</button>
+      ${g.archived ? "" : `<button class="primary" data-goal-task>${icon("plus")}在这个目标下新建任务</button>`}</header>
+    <div class="goal-summary">${progressBar(st)}<div class="gs-nums">
+      <span><b>${st.total ? Math.round((st.done / st.total) * 100) : 0}%</b> 完成</span><span><b>${st.done}</b>/${st.total} 个任务</span>
+      <span><b>${st.running}</b> 进行中</span><span class="${st.needs ? "warn" : ""}"><b>${st.needs}</b> 需要处理</span><span><b>${st.failed}</b> 失败</span>
+      <span><b>${Object.keys(byMachine).length}</b> 台机器</span></div></div>
+    ${sections.map(([label, list]) => `<section class="psec"><h3>${label}</h3><div class="plist">${list.map(row).join("")}</div></section>`).join("")
+      || `<div class="empty-state"><h2>还没有任务</h2><p class="muted">在这个目标下新建任务，或在对话右侧把已有对话归入这个目标。</p></div>`}</div>`;
+}
+
+async function goalAction(kind) {
+  const g = S.goals.get(S.goalId);
+  try {
+    if (kind === "new") {
+      const name = prompt("目标名称（例如：Q1 稳定性、迁移到新 CI）");
+      if (!name?.trim()) return;
+      const desc = prompt("一句话说明（可留空）") || "";
+      const created = await api("POST", "/v1/api/goal-groups", { name: name.trim(), description: desc.trim() }, { "Idempotency-Key": uuid() });
+      S.goals.set(created.id, created);
+      return openGoal(created.id);
+    }
+    if (kind === "edit") {
+      const name = prompt("目标名称", g.name);
+      if (name === null || !name.trim()) return;
+      const desc = prompt("一句话说明", g.description || "");
+      await api("PATCH", `/v1/api/goal-groups/${g.id}`, { name: name.trim(), description: (desc ?? g.description ?? "").trim() });
+    }
+    if (kind === "archive") await api("PATCH", `/v1/api/goal-groups/${g.id}`, { archived: !g.archived });
+    if (kind === "task") return openQuick({ goal: g.id });
+  } catch (e) { toast("操作失败：" + e.message); }
+}
+
+// ---------------------------------------------------------------- batches
+// One dispatch to many machines is one batch (V0.7): compare what each
+// machine did, and retry only where it failed.
+function openBatch(id) {
+  S.view = "batch";
+  S.dispatchId = id;
+  S.selected = null;
+  render();
+}
+
+function renderBatch() {
+  const all = [...S.sessions.values()].filter((s) => s.dispatch_id === S.dispatchId)
+    .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+  if (!all.length) { S.view = "fleet"; return render(); }
+  // Latest attempt per machine; earlier attempts are history.
+  const latest = new Map(), attempts = {};
+  for (const s of all) { latest.set(s.node_id, s); attempts[s.node_id] = (attempts[s.node_id] || 0) + 1; }
+  const rows = [...latest.values()].sort((a, b) => nodeName(a.node_id).localeCompare(nodeName(b.node_id)));
+  const st = goalStats(rows);
+  const retryable = rows.filter((s) => s.state === "failed" || s.state === "lost").length;
+  const live = rows.filter((s) => !["stopped", "stopping", "idle", "failed", "lost"].includes(s.state)).length;
+  const first = all[0];
+  $("#main").innerHTML = `<div class="page"><header class="page-head"><div class="ph-title"><p class="crumb">批次 ›</p>
+      <h1>${esc(first.title || "(无标题)")}</h1>
+      <p class="sub">${rows.length} 台机器 · ${esc(projectName(first.project_id))} · ${esc(agentName(first.agent_kind))}${first.goal_group_id ? ` · 目标 <a href="#" data-goal="${esc(first.goal_group_id)}">${esc(S.goals.get(first.goal_group_id)?.name || "")}</a>` : ""} · ${esc(new Date(first.created_at).toLocaleString())}</p></div>
+      ${live ? `<button class="danger" data-action="stop-dispatch" data-id="${esc(S.dispatchId)}">${icon("stop")}停止整批</button>` : ""}
+      ${retryable ? `<button class="primary" data-retry="${esc(S.dispatchId)}">${icon("play")}重试失败的（${retryable}）</button>` : ""}</header>
+    <div class="goal-summary">${progressBar(st)}<div class="gs-nums"><span><b>${st.done}</b>/${st.total} 完成</span><span><b>${st.running}</b> 进行中</span>
+      <span class="${st.needs ? "warn" : ""}"><b>${st.needs}</b> 需要处理</span><span><b>${st.failed}</b> 失败</span></div></div>
+    <table class="batch"><tr><th>机器</th><th>状态</th><th>结果</th><th>尝试</th><th>更新</th></tr>
+      ${rows.map((s) => `<tr data-session="${s.id}" class="clickable"><td><span class="dot ${S.nodes.get(s.node_id)?.presence === "online" ? "online" : ""}"></span>${esc(nodeName(s.node_id))}</td>
+        <td>${statePill(s)}</td><td class="b-sum">${esc(s.summary || "—")}</td><td>${attempts[s.node_id] > 1 ? `第 ${attempts[s.node_id]} 次` : "1"}</td>
+        <td class="nowrap">${esc(ago(s.updated_at))}</td></tr>`).join("")}</table></div>`;
+}
+
+async function retryBatch(id) {
+  try {
+    const r = await api("POST", `/v1/api/dispatches/${id}/retry`, {}, { "Idempotency-Key": uuid() });
+    toast(`已在 ${r.sessions.length} 台机器上重试` + (r.skipped?.length ? `，跳过 ${r.skipped.length} 台` : ""));
+  } catch (e) { toast("重试失败：" + e.message); }
+}
+
 // ---------------------------------------------------------------- list
 function renderList() {
   const list = visible().filter(matches)
@@ -707,6 +862,7 @@ function renderList() {
 
 // ---------------------------------------------------------------- main
 function render() {
+  computeSuperseded();
   renderMachineSwitch();
   renderFilters();
   renderList();
@@ -718,7 +874,10 @@ function render() {
   if (S.view === "attention") renderAttention();
   if (S.view === "projects") renderProjects();
   if (S.view === "project") renderProject();
-  document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === S.view || (S.view === "project" && b.dataset.view === "projects")));
+  if (S.view === "goals") renderGoals();
+  if (S.view === "goal") renderGoal();
+  if (S.view === "batch") renderBatch();
+  document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === S.view || (S.view === "project" && b.dataset.view === "projects") || (S.view === "goal" && b.dataset.view === "goals")));
   $("#nav-attention")?.classList.toggle("has", hasAttention());
   if (S.view === "new" && $("#quick-form")) renderQuickChips();
   $("#btn-new").classList.toggle("on", S.view === "new");
@@ -1137,14 +1296,17 @@ function renderRail() {
       ["智能体", `${agentName(s.agent_kind)}${isObserved(s) ? "" : s.autonomy === "full_auto" ? " · 全自动" : " · 关键节点审批"}`],
       ["项目", projectName(s.project_id)],
       ["目录", s.workdir, true],
-      goal && ["目标组", goal],
+
       s.usage && ["用量", `${s.usage.input_tokens} 入 / ${s.usage.output_tokens} 出${s.usage.cost_usd ? ` · $${s.usage.cost_usd.toFixed(4)}` : ""}`],
       g && ["Git", [g.branch || "?", g.dirty_files?.length ? `${g.dirty_files.length} 个改动` : "", g.insertions || g.deletions ? `+${g.insertions}/−${g.deletions}` : "", g.ahead ? `领先 ${g.ahead}` : "", g.behind ? `落后 ${g.behind}` : ""].filter(Boolean).join(" · ")],
       s.native_session_id && ["会话 ID", s.native_session_id, true],
       ["更新", new Date(s.updated_at).toLocaleString()],
     ].filter(Boolean);
     html += `<section><h3>详情</h3><div class="card"><dl class="kv">${rows.map(([k, v, mono]) =>
-      `<dt>${k}</dt><dd class="${mono ? "mono" : ""}">${esc(v)}</dd>`).join("")}</dl></div></section>`;
+      `<dt>${k}</dt><dd class="${mono ? "mono" : ""}">${esc(v)}</dd>`).join("")}
+      <dt>目标</dt><dd><select id="goal-pick" class="inline-sel" aria-label="归入目标"><option value="">不归入目标</option>${[...S.goals.values()].filter((x) => !x.archived || x.id === s.goal_group_id).map((x) =>
+        `<option value="${x.id}" ${x.id === s.goal_group_id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></dd></dl></div>
+      ${isObserved(s) ? "" : `<div class="features"><button class="feature" data-rename>${icon("edit")}重命名</button></div>`}</section>`;
     const plan = [...(streamData.events || [])].reverse().find((ev) => ev.kind === "plan.update");
     if (plan) {
       html += `<section><h3>进度</h3><div class="card"><ul class="plan">${plan.body.items.map((i) =>
@@ -1152,7 +1314,7 @@ function renderRail() {
     }
     const batch = s.dispatch_id ? [...S.sessions.values()].filter((x) => x.dispatch_id === s.dispatch_id).length : 0;
     if (batch > 1) {
-      html += `<section><h3>同批任务</h3><div class="features"><button class="feature danger" data-action="stop-dispatch" data-id="${esc(s.dispatch_id)}">${icon("batch")}停止整批（${batch} 个会话）</button></div></section>`;
+      html += `<section><h3>同批任务</h3><div class="features"><button class="feature" data-batch="${esc(s.dispatch_id)}">${icon("batch")}查看整批（${new Set([...S.sessions.values()].filter((x) => x.dispatch_id === s.dispatch_id).map((x) => x.node_id)).size} 台机器）</button></div></section>`;
     }
   } else if (S.nodes.get(S.machine)) {
     const n = S.nodes.get(S.machine);
@@ -1329,7 +1491,7 @@ function quickComposer(placeholder) {
       <label class="field">自治档位<select name="autonomy"><option value="">继承（会话 › 目标组 › 项目 › 默认）</option>
         <option value="full_auto" ${Q.autonomy === "full_auto" ? "selected" : ""}>全自动直跑</option><option value="gated" ${Q.autonomy === "gated" ? "selected" : ""}>关键节点暂停审批</option></select></label>
       <label class="field">目标组<select name="goal"><option value="">不归入目标组</option>${[...S.goals.values()].map((g) =>
-        `<option value="${g.id}">${esc(g.name)}</option>`).join("")}</select></label>
+        `<option value="${g.id}" ${Q.goal === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></label>
       <label class="field">离线排队有效期（小时，留空一直等待）<input name="ttl" type="number" min="1" step="1"></label>
       <div class="field"><span>&nbsp;</span><a href="#" data-action="multi-task">改为多台机器批量派发</a></div>
     </div>
@@ -1350,10 +1512,11 @@ function openQuick(prefill) {
   const from = prefill?.from;
   $("#main").innerHTML = `<div class="newtask"><div class="newtask-inner">
     <h2>新任务</h2>
-    <p class="lede">${from ? `与「${esc(from)}」在同一台机器和目录。` : "写一句话就能开始；机器、目录和智能体沿用上次的选择。"}</p>
+    <p class="lede">${from ? `与「${esc(from)}」在同一台机器和目录。` : prefill?.goal ? `归入目标「${esc(S.goals.get(prefill.goal)?.name || "")}」。` : "写一句话就能开始；机器、目录和智能体沿用上次的选择。"}</p>
     ${quickComposer(QUICK_PLACEHOLDER)}
   </div></div>`;
   mountQuick();
+  if (prefill?.goal) $("#quick-more").hidden = false;
   render();
 }
 
@@ -1528,6 +1691,7 @@ async function submitQuick() {
     }, { "Idempotency-Key": uuid() });
     if (!r.sessions.length) throw new Error(r.skipped?.[0]?.reason ? `这台机器不能执行：${r.skipped[0].reason}` : "没有创建会话");
     saveQuick();
+    Q.goal = "";
     toast(n.presence === "online" ? "任务已开始" : "已排队，机器上线后开始");
     openSession(r.sessions[0].id);
   } catch (e) {
@@ -1706,11 +1870,19 @@ document.addEventListener("click", (ev) => {
   if (!ev.target.closest("#machine-pop, #machine-btn")) closeMachinePicker();
   if (!ev.target.closest("#chip-pop, [data-chip]")) $("#chip-pop")?.classList.add("hidden");
   if (!ev.target.closest("#mention-pop, #quick-form textarea")) $("#mention-pop")?.classList.add("hidden");
-  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename]");
+  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename],[data-goal],[data-goal-new],[data-goal-edit],[data-goal-archive],[data-goal-task],[data-batch],[data-retry],[data-rename]");
   if (!t) return;
   if (t.dataset.pick !== undefined) return setMachine(t.dataset.pick);
   if (t.dataset.view) { ev.preventDefault(); return setView(t.dataset.view); }
   if (t.dataset.project) return openProject(t.dataset.project);
+  if (t.dataset.goal) { ev.preventDefault(); return openGoal(t.dataset.goal); }
+  if (t.dataset.goalNew !== undefined) return goalAction("new");
+  if (t.dataset.goalEdit !== undefined) return goalAction("edit");
+  if (t.dataset.goalArchive !== undefined) return goalAction("archive");
+  if (t.dataset.goalTask !== undefined) return goalAction("task");
+  if (t.dataset.batch) return openBatch(t.dataset.batch);
+  if (t.dataset.retry) return retryBatch(t.dataset.retry);
+  if (t.dataset.rename !== undefined) return renameSession();
   if (t.dataset.merge) return mergeProjects(t.dataset.merge.split(","));
   if (t.dataset.projRename !== undefined) return renameProject();
   if (t.dataset.fleetStatus) { S.fleet.status = t.dataset.fleetStatus; return renderFleet(); }
@@ -1750,7 +1922,20 @@ document.addEventListener("click", (ev) => {
     case "stop-dispatch": return stopDispatch(t.dataset.id);
   }
 });
+async function renameSession() {
+  const s = S.sessions.get(S.selected);
+  const title = prompt("对话标题", s?.title || "");
+  if (title === null || !title.trim()) return;
+  try { await api("PATCH", `/v1/api/sessions/${s.id}`, { title: title.trim() }); } catch (e) { toast("重命名失败：" + e.message); }
+}
+
 document.addEventListener("change", (ev) => {
+  if (ev.target.id === "goal-pick") {
+    api("PATCH", `/v1/api/sessions/${S.selected}`, { goal_group_id: ev.target.value })
+      .then(() => toast(ev.target.value ? "已归入目标" : "已移出目标"), (e) => toast("操作失败：" + e.message));
+    return;
+  }
+  if (ev.target.id === "show-archived") { S.showArchived = ev.target.checked; return renderGoals(); }
   const k = ev.target.dataset?.filter;
   if (k) { S.filter[k] = ev.target.value; render(); }
 });

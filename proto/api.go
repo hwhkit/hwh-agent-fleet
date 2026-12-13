@@ -274,6 +274,29 @@ type AddProjectLocationRequest struct {
 	Locations []ProjectLocation `json:"locations,omitempty"`
 }
 
+// UpdateSessionRequest is PATCH /v1/api/sessions/{id} (V0.7): file a
+// session under a goal ("" removes it) or rename a managed session.
+type UpdateSessionRequest struct {
+	Title       *string `json:"title,omitempty"`
+	GoalGroupID *string `json:"goal_group_id,omitempty"`
+}
+
+// UpdateGoalGroupRequest is PATCH /v1/api/goal-groups/{id} (V0.7).
+type UpdateGoalGroupRequest struct {
+	Name            *string   `json:"name,omitempty"`
+	Description     *string   `json:"description,omitempty"`
+	DefaultAutonomy *Autonomy `json:"default_autonomy,omitempty"`
+	Archived        *bool     `json:"archived,omitempty"`
+}
+
+// RetryDispatchRequest is POST /v1/api/dispatches/{id}/retry (V0.7): run the
+// same instruction again on the listed nodes, or, when empty, on every node
+// whose latest session of this dispatch failed or was lost. New sessions
+// join the same dispatch, so the batch keeps its history.
+type RetryDispatchRequest struct {
+	NodeIDs []string `json:"node_ids,omitempty"`
+}
+
 // UpdateProjectRequest is PATCH /v1/api/projects/{id} (V0.7).
 type UpdateProjectRequest struct {
 	Name      *string `json:"name,omitempty"`

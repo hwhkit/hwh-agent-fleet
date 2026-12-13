@@ -353,6 +353,38 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusCreated, v, err)
 }
 
+func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
+	var req proto.UpdateSessionRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.UpdateSession(r.Context(), r.PathValue("id"), req)
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleUpdateGoalGroup(w http.ResponseWriter, r *http.Request) {
+	var req proto.UpdateGoalGroupRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.UpdateGoalGroup(r.Context(), r.PathValue("id"), req)
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleRetryDispatch(w http.ResponseWriter, r *http.Request) {
+	var req proto.RetryDispatchRequest
+	if r.ContentLength != 0 {
+		if err := decode(r, &req); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	v, err := s.store.RetryDispatch(r.Context(), r.PathValue("id"), req.NodeIDs, actor(r))
+	respond(w, http.StatusCreated, v, err)
+}
+
 func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	var req proto.UpdateProjectRequest
 	if err := decode(r, &req); err != nil {

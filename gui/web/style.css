@@ -537,3 +537,29 @@ button.link:hover { background: none; color: var(--accent-text); }
 @media (max-width: 900px) { .prow { grid-template-columns: minmax(0, 1fr) auto; } .pr-meta, .pr-when { display: none; } }
 #proj-locs td:first-child, #proj-locs td:nth-child(n+3), #proj-locs th { white-space: nowrap; }
 #proj-locs td.mono { color: var(--text-2); }
+
+/* V0.7 · goals and batches */
+.ggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; max-width: 1100px; }
+.gcard { display: grid; gap: 8px; justify-items: stretch; text-align: left; padding: 14px; border-radius: var(--r-lg); background: var(--surface);
+  box-shadow: var(--shadow-sm), 0 0 0 0.5px var(--sep); font-weight: 400; }
+.gcard:hover { background: var(--surface); box-shadow: var(--shadow-sm), 0 0 0 1px var(--text-3); }
+.gcard.archived { opacity: 0.65; }
+.gc-head { display: flex; align-items: center; gap: 8px; } .gc-head b { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.gc-pct { margin-left: auto; font-size: 13px; font-weight: 600; color: var(--green-text); font-variant-numeric: tabular-nums; }
+.gc-desc { font-size: 12.5px; color: var(--text-2); }
+.gc-meta { font-size: 12.5px; color: var(--text-2); } .gc-meta em { font-style: normal; color: var(--orange-text); font-weight: 600; }
+.gc-foot { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text-3); }
+.progress { display: flex; height: 6px; border-radius: 999px; overflow: hidden; background: var(--fill); }
+.progress span { display: block; height: 100%; transition: width 300ms var(--ease); }
+.p-done { background: var(--green); } .p-run { background: var(--accent); } .p-fail { background: var(--red); }
+.goal-summary { display: grid; gap: 10px; max-width: 1000px; margin-bottom: 22px; padding: 14px 16px; border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow-sm), 0 0 0 0.5px var(--sep); }
+.goal-summary .progress { height: 8px; }
+.gs-nums { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: 13px; color: var(--text-2); }
+.gs-nums b { font-size: 17px; color: var(--text); font-variant-numeric: tabular-nums; margin-right: 3px; }
+.gs-nums .warn b { color: var(--orange-text); }
+.toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); }
+.toggle input { width: auto; }
+.inline-sel { padding: 2px 24px 2px 6px; font-size: 12.5px; border-color: transparent; background-color: var(--fill); }
+table.batch { max-width: 1100px; }
+table.batch tr.clickable { cursor: pointer; } table.batch tr.clickable:hover td { background: var(--fill); }
+.b-sum { max-width: 460px; overflow-wrap: anywhere; color: var(--text-2); } .nowrap { white-space: nowrap; }

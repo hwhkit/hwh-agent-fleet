@@ -192,8 +192,11 @@ sequenceDiagram
 | POST | `/v1/api/dispatches` | 派发：`{id?, instruction, target, autonomy?, goal_group_id?, workdir_mode?, ttl_sec?}`。`ttl_sec` 省略表示一直等节点上线；过期后指令变为 `expired`，会话变为 `failed`。离线不算跳过原因；被跳过的节点（已隔离、未安装该 Agent、项目在该节点没有检出位置）在 `skipped[]` 中返回 |
 | POST | `/v1/api/dispatches/preview` | 派发预演（V0.2）：请求体同派发，不写库；返回 `{targets[{node_id,node_name,presence,workdir}], skipped[], autonomy, truncated}`，GUI 先预览再确认 |
 | POST | `/v1/api/dispatches/{id}/stop` | 停止一次派发产生的全部会话（`pending` 的由 Hub 直接取消），返回 `{dispatch_id, stopping[]}` |
+| POST | `/v1/api/dispatches/{id}/retry` | V0.7：`{node_ids?}` 用原指令在指定节点重跑；不填时重跑每台节点上最新一次为 `failed` / `lost` 的；新会话加入同一个派发（保留历史）；没有可重跑的返回 `409` |
 | GET/POST | `/v1/api/emergency-stop` | 急停开关 `{engaged, reason?}`：启用时立即停止所有活跃托管会话，并让派发与追加指令返回 `403 forbidden`（`details.reason = emergency_stop`），直到解除。状态以 `entity = setting`、`entity_id = emergency_stop` 进入变更流，并包含在快照的 `emergency` 字段中 |
 | POST | `/v1/api/sessions/{id}/messages` | 追加指令；已有排队或执行中的回合时返回 `409 conflict`（`details.reason = turn_in_flight`） |
+| PATCH | `/v1/api/sessions/{id}` | V0.7：`{title?, goal_group_id?}` 改标题（仅托管会话，观测会话的标题来自原会话）、归入或移出目标（`""` 移出）；不算活动，`updated_at` 不变 |
+| PATCH | `/v1/api/goal-groups/{id}` | V0.7：`{name?, description?, default_autonomy?, archived?}` 编辑或归档目标 |
 | POST | `/v1/api/sessions/{id}/interrupt` `/stop` `/resume` `/read` | 控制（`/adopt` 在 M2）。对 `pending` 会话执行 stop 由 Hub 直接取消，不会下发到节点 |
 | POST | `/v1/api/approvals/{id}/decision` | `{decision, note?}` |
 | POST | `/v1/api/machine-groups` `/goal-groups` `/projects` | 新建 |
