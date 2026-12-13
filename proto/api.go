@@ -214,12 +214,19 @@ type CreateEnrollTokenRequest struct {
 	MachineGroupIDs []string          `json:"machine_group_ids,omitempty"`
 	Labels          map[string]string `json:"labels,omitempty"`
 	TTLSec          int               `json:"ttl_sec,omitempty"`
+	// MaxUses lets one token enroll several machines (V0.7), e.g. a rollout
+	// to 30 machines with one command. 0 or 1 means single use.
+	MaxUses int `json:"max_uses,omitempty"`
 }
+
+// MaxEnrollUses caps a multi-use enroll token.
+const MaxEnrollUses = 1000
 
 type CreateEnrollTokenResponse struct {
 	Token          string            `json:"token"` // shown once
 	ExpiresAt      time.Time         `json:"expires_at"`
 	InstallCommand map[string]string `json:"install_command"` // keyed by os: linux|darwin|windows
+	MaxUses        int               `json:"max_uses,omitempty"` // V0.7
 }
 
 // EnrollRequest is POST /v1/enroll from a fresh daemon.

@@ -205,7 +205,7 @@ sequenceDiagram
 | PATCH | `/v1/api/projects/{id}` | V0.7：`{name?, vcs_remote?}` 重命名或设置远端 |
 | POST | `/v1/api/projects/{id}/merge` | V0.7：`{project_ids: […]}` 把同一仓库被分别发现的多个项目合并进来：检出位置（去重）与会话移过来，原项目删除；派发记录保留原目标作为历史 |
 | PATCH | `/v1/api/nodes/{id}` | `{name?, labels?, admin_state?}`：cordon / uncordon / revoke（revoke 会立即断开连接） |
-| POST | `/v1/api/enroll-tokens` | 生成纳管令牌与一键安装命令 |
+| POST | `/v1/api/enroll-tokens` | 生成纳管令牌与一键安装命令；V0.7 起可带 `max_uses`（≤ 1000）让一个令牌接入多台机器，令牌在最后一次使用后才变为 `used`；安装命令改为 `enroll && install`（安装为登录自启服务） |
 | POST | `/v1/api/nodes/{id}/rpc/{method}` | RPC 代理（git diff 等；节点离线时返回 503） |
 | GET | `/`、`/healthz` | 内嵌 Web 控制台；健康检查 |
 
@@ -234,7 +234,7 @@ sequenceDiagram
 
 ## 7. 纳管（Enrollment）
 
-1. 操作员 `POST /v1/api/enroll-tokens {machine_group_ids, labels, ttl}` → `{token, install_command}`。
+1. 操作员 `POST /v1/api/enroll-tokens {machine_group_ids, labels, ttl, max_uses}` → `{token, install_command, max_uses}`。
 2. 目标机执行一键脚本：下载 daemon → `fleet-daemon enroll --hub https://… --token …`。
 3. daemon 本地生成 Ed25519 密钥 → `POST /v1/enroll {token, public_key, hostname, os, arch, daemon_version}` → `{node_id, hub_url, heartbeat_sec}`。该接口按来源 IP 限流（默认每分钟 10 次，`fleet-hub -enroll-rate`），超出返回 `429 rate_limited` 与 `Retry-After`。
 4. 写入 `daemon.json` 与 `node.key` → 安装用户态自启动 → 首次连接。

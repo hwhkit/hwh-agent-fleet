@@ -408,6 +408,31 @@ function lastActivity(n) {
 
 S.fleet = { status: "all", q: "" };
 
+// fleetHealth lists what will bite later (V0.7): machines gone for a day,
+// machines that cannot run anything, daemons older than the hub, agents at
+// different versions across the fleet, names nobody can recognise.
+const DEFAULT_HOSTNAME = /^(EC2AMAZ-|DESKTOP-|WIN-|LAPTOP-|ip-\d|localhost)/i;
+function fleetHealth() {
+  const items = [];
+  const machines = liveMachines();
+  for (const n of machines) {
+    const last = n.last_seen_at ? new Date(n.last_seen_at) : null;
+    if (n.presence !== "online" && (!last || Date.now() - last > 86400000)) items.push({ n, tone: "error", text: last ? `已离线 ${ago(last)}` : "纳管后从未上线" });
+    if (n.presence === "online" && !(n.agents || []).length) items.push({ n, tone: "waiting", text: "没有检测到智能体：需要在这台机器上安装并登录 Claude Code 或 Codex" });
+    if (S.hubVersion && n.daemon_version && ![S.hubVersion, n.daemon_version].some((v) => v.startsWith("dev")) && n.daemon_version !== S.hubVersion)
+      items.push({ n, tone: "waiting", text: `控制端版本 ${n.daemon_version}，服务端 ${S.hubVersion}：建议升级控制端` });
+    if (n.admin_state === "cordoned") items.push({ n, tone: "", text: "已隔离，不接收新任务" });
+    if (n.name === n.hostname && DEFAULT_HOSTNAME.test(n.name)) items.push({ n, tone: "", text: "名字是系统生成的主机名，起个好认的名字更容易管理", fix: "name" });
+  }
+  const byKind = {};
+  for (const n of machines) for (const a of n.agents || []) ((byKind[a.kind] ??= {})[a.version || "?"] ??= []).push(n.name);
+  for (const [kind, versions] of Object.entries(byKind)) {
+    const list = Object.entries(versions);
+    if (list.length > 1) items.push({ tone: "", text: `${agentName(kind)} 在各机器上有 ${list.length} 个版本：${list.sort((a, b) => b[1].length - a[1].length).map(([v, ns]) => `${v}（${ns.length} 台）`).join("、")}` });
+  }
+  return items;
+}
+
 function renderFleet() {
   if (!$("#fleet-page")) {
     $("#main").innerHTML = `<div class="page" id="fleet-page">
@@ -417,6 +442,7 @@ function renderFleet() {
         <label class="search page-search"><span class="search-icon">${icon("search")}</span><input id="fleet-q" type="search" placeholder="搜索机器、标签、机器组" value="${esc(S.fleet.q)}"></label>
       </header>
       <div class="stats" id="fleet-stats"></div>
+      <div id="fleet-health"></div>
       <div id="fleet-grid"></div>
     </div>`;
   }
@@ -437,6 +463,21 @@ function renderFleet() {
     ["今天完成", doneToday, "completed", ""],
   ].map(([label, value, tone, target]) => `<button class="stat ${tone}" ${target === "attention" ? `data-view="attention"` : target ? `data-fleet-status="${target}"` : "disabled"}>
       <span class="v">${value}</span><span class="l">${label}</span></button>`).join("");
+  // One row per machine (its issues joined), then fleet-wide items.
+  const health = [];
+  const perNode = new Map();
+  for (const h of fleetHealth()) {
+    if (!h.n) { health.push(h); continue; }
+    const row = perNode.get(h.n.id);
+    if (!row) { const r = { ...h, texts: [h.text] }; perNode.set(h.n.id, r); health.push(r); continue; }
+    row.texts.push(h.text);
+    if (h.fix) row.fix = h.fix;
+    if (h.tone === "error" || (h.tone === "waiting" && row.tone !== "error")) row.tone = h.tone;
+  }
+  const open = $("#fleet-health details")?.open ?? health.some((h) => h.tone === "error");
+  $("#fleet-health").innerHTML = health.length ? `<details class="health" ${open ? "open" : ""}><summary>${icon("bell")}需要关注 <span class="muted">${health.length} 项</span></summary>
+    <ul>${health.map((h) => `<li><span class="sd ${h.tone}"></span>${h.n ? `<button class="link small" data-machine-card="${h.n.id}">${esc(h.n.name)}</button>` : ""}<span>${esc((h.texts || [h.text]).join("；"))}</span>
+      ${h.n ? `${h.fix === "name" ? `<button class="quiet" data-node-rename="${h.n.id}">改名</button>` : ""}<button class="quiet" data-node-labels="${h.n.id}">标签</button>` : ""}</li>`).join("")}</ul></details>` : "";
   const q = S.fleet.q.toLowerCase();
   const shown = machines.filter((n) => {
     const st = machineStatus(n);
@@ -1321,12 +1362,15 @@ function renderRail() {
     const rows = [
       ["状态", `${n.presence === "online" ? "在线" : "离线"} · ${{ active: "正常", cordoned: "已隔离" }[n.admin_state] || n.admin_state}`],
       ["系统", `${n.os}/${n.arch}`],
+      n.hostname && n.hostname !== n.name && ["主机名", n.hostname, true],
       ["智能体", (n.agents || []).map((a) => `${agentName(a.kind)} ${a.version || ""}`.trim()).join("、") || "未检测到"],
       ["Daemon", n.daemon_version, true],
       n.last_seen_at && ["最近在线", new Date(n.last_seen_at).toLocaleString()],
     ].filter(Boolean);
     html += `<section><h3>这台机器</h3><div class="card"><dl class="kv">${rows.map(([k, v, mono]) =>
-      `<dt>${k}</dt><dd class="${mono ? "mono" : ""}">${esc(v)}</dd>`).join("")}</dl></div></section>`;
+      `<dt>${k}</dt><dd class="${mono ? "mono" : ""}">${esc(v)}</dd>`).join("")}
+      <dt>标签</dt><dd>${Object.entries(n.labels || {}).map(([k, v]) => `<span class="tag">${esc(v ? `${k}:${v}` : k)}</span>`).join(" ") || "—"}</dd></dl></div>
+      <div class="features"><button class="feature" data-node-rename="${n.id}">${icon("edit")}改名</button><button class="feature" data-node-labels="${n.id}">${icon("edit")}编辑标签</button></div></section>`;
   } else {
     const online = [...S.nodes.values()].filter((n) => n.presence === "online" && n.admin_state !== "revoked");
     html += `<section><h3>在线机器</h3>${online.length
@@ -1776,12 +1820,13 @@ function adminBody() {
     case "nodes":
       return `<table><tr><th>节点</th><th>系统</th><th>状态</th><th>智能体</th><th>版本</th><th></th></tr>
         ${[...S.nodes.values()].filter((n) => n.admin_state !== "revoked").map((n) => `<tr>
-          <td><span class="dot ${n.presence}"></span>${esc(n.name)}<div class="mono">${esc(n.id)}</div></td>
+          <td><span class="dot ${n.presence}"></span>${esc(n.name)}${n.hostname && n.hostname !== n.name ? ` <span class="muted">（${esc(n.hostname)}）</span>` : ""}
+            <div class="mc-tags">${Object.entries(n.labels || {}).map(([k, v]) => `<span class="tag">${esc(v ? `${k}:${v}` : k)}</span>`).join("")}</div></td>
           <td>${esc(n.os)}/${esc(n.arch)}</td>
           <td>${n.presence === "online" ? "在线" : "离线"} · ${{ active: "正常", cordoned: "已隔离", revoked: "已吊销" }[n.admin_state]}</td>
           <td>${(n.agents || []).map((a) => `${esc(agentName(a.kind))} <span class="muted">${esc(a.version)}</span>`).join("<br>") || "—"}</td>
           <td class="mono">${esc(n.daemon_version)}</td>
-          <td style="white-space:nowrap">${n.admin_state === "active" ? `<button class="quiet" data-action="node-admin" data-id="${n.id}" data-to="cordoned">隔离</button>` : ""}
+          <td style="white-space:nowrap"><button class="quiet" data-node-rename="${n.id}">改名</button><button class="quiet" data-node-labels="${n.id}">标签</button>${n.admin_state === "active" ? `<button class="quiet" data-action="node-admin" data-id="${n.id}" data-to="cordoned">隔离</button>` : ""}
               ${n.admin_state === "cordoned" ? `<button class="quiet" data-action="node-admin" data-id="${n.id}" data-to="active">恢复</button>` : ""}
               <button class="danger" data-action="node-admin" data-id="${n.id}" data-to="revoked">吊销</button></td>
         </tr>`).join("") || `<tr><td colspan="6" class="muted">尚未纳管节点，去「纳管新机器」生成令牌。</td></tr>`}</table>
@@ -1818,8 +1863,12 @@ function adminBody() {
         <p class="muted" style="margin:0;font-size:12px">agent-fleet 不会在项目目录里写入任何文件，路径只保存在 Hub。</p>`;
     }
     case "enroll":
-      return `<form data-form="enroll"><h4>生成一次性纳管令牌</h4>
-          <p class="muted" style="margin:0;font-size:13px">令牌默认 1 小时有效。在要管理的机器上执行生成的命令即可接入。</p>
+      return `<form data-form="enroll"><h4>生成纳管令牌</h4>
+          <p class="muted" style="margin:0;font-size:13px">在要管理的机器上执行生成的命令即可接入，并安装为开机（登录）自启的服务。一次接入多台机器时，把可用次数设为机器数。</p>
+          <div class="opts"><label class="field">可用次数（台）<input name="uses" type="number" min="1" max="1000" value="1"></label>
+            <label class="field">有效期（小时）<input name="ttl" type="number" min="1" max="720" value="1"></label></div>
+          <label class="toggle"><input type="checkbox" name="observe">同时同步这些机器上已有的 Claude 对话（只读，会把对话内容传到服务端）</label>
+          <label class="field">自动加上的标签（可选，例如 role=build, gpu=a100）<input name="labels" placeholder="key=value, key=value" spellcheck="false"></label>
           ${S.mgroups.size ? `<label class="field">自动加入的机器组<div class="chips">${[...S.mgroups.values()].map((g) =>
             `<label class="chip"><input type="checkbox" name="mgrp" value="${g.id}">${esc(g.name)}</label>`).join("")}</div></label>` : ""}
           <div class="row"><button class="primary">生成令牌</button></div></form><div id="enroll-out"></div>`;
@@ -1846,9 +1895,13 @@ async function submitAdminForm(form) {
         await api("POST", `/v1/api/projects/${f.get("project")}/locations`, { node_id: f.get("node"), path: f.get("path") });
         break;
       case "enroll": {
-        const r = await api("POST", "/v1/api/enroll-tokens", { machine_group_ids: f.getAll("mgrp") });
-        $("#enroll-out").innerHTML = `<div style="display:grid;gap:8px"><h4>令牌只显示一次，${esc(new Date(r.expires_at).toLocaleString())} 前有效</h4>
-          ${Object.entries(r.install_command).map(([os, cmd]) => `<label class="field">${esc(os)}<div class="copybox">${esc(cmd)}</div></label>`).join("")}</div>`;
+        const r = await api("POST", "/v1/api/enroll-tokens", { machine_group_ids: f.getAll("mgrp"),
+          max_uses: Number(f.get("uses")) || 1, ttl_sec: (Number(f.get("ttl")) || 1) * 3600, labels: parseLabels(f.get("labels")) });
+        const obs = f.get("observe") ? " --observe" : "";
+        const labelOS = { linux: "Linux", darwin: "macOS", windows: "Windows（PowerShell）" };
+        $("#enroll-out").innerHTML = `<div style="display:grid;gap:8px"><h4>令牌只显示一次 · 可接入 ${r.max_uses || 1} 台 · ${esc(new Date(r.expires_at).toLocaleString())} 前有效</h4>
+          <p class="muted" style="margin:0;font-size:12.5px">还没装 fleet-daemon 的机器先执行仓库 README 里的一行安装命令。</p>
+          ${Object.entries(r.install_command).map(([os, cmd]) => `<label class="field">${esc(labelOS[os] || os)}<div class="copybox">${esc(cmd + obs)}</div></label>`).join("")}</div>`;
         return;
       }
     }
@@ -1870,7 +1923,7 @@ document.addEventListener("click", (ev) => {
   if (!ev.target.closest("#machine-pop, #machine-btn")) closeMachinePicker();
   if (!ev.target.closest("#chip-pop, [data-chip]")) $("#chip-pop")?.classList.add("hidden");
   if (!ev.target.closest("#mention-pop, #quick-form textarea")) $("#mention-pop")?.classList.add("hidden");
-  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename],[data-goal],[data-goal-new],[data-goal-edit],[data-goal-archive],[data-goal-task],[data-batch],[data-retry],[data-rename]");
+  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename],[data-goal],[data-goal-new],[data-goal-edit],[data-goal-archive],[data-goal-task],[data-batch],[data-retry],[data-rename],[data-node-rename],[data-node-labels]");
   if (!t) return;
   if (t.dataset.pick !== undefined) return setMachine(t.dataset.pick);
   if (t.dataset.view) { ev.preventDefault(); return setView(t.dataset.view); }
@@ -1883,6 +1936,8 @@ document.addEventListener("click", (ev) => {
   if (t.dataset.batch) return openBatch(t.dataset.batch);
   if (t.dataset.retry) return retryBatch(t.dataset.retry);
   if (t.dataset.rename !== undefined) return renameSession();
+  if (t.dataset.nodeRename) return editNode(t.dataset.nodeRename, "name");
+  if (t.dataset.nodeLabels) return editNode(t.dataset.nodeLabels, "labels");
   if (t.dataset.merge) return mergeProjects(t.dataset.merge.split(","));
   if (t.dataset.projRename !== undefined) return renameProject();
   if (t.dataset.fleetStatus) { S.fleet.status = t.dataset.fleetStatus; return renderFleet(); }
@@ -1922,6 +1977,37 @@ document.addEventListener("click", (ev) => {
     case "stop-dispatch": return stopDispatch(t.dataset.id);
   }
 });
+// Labels are typed as "key=value, key=value" (a bare word is a key).
+function parseLabels(text) {
+  const out = {};
+  for (const part of String(text || "").split(/[,，\n]/)) {
+    const [k, ...v] = part.split("=");
+    if (k.trim()) out[k.trim()] = v.join("=").trim();
+  }
+  return out;
+}
+
+async function editNode(id, what) {
+  const n = S.nodes.get(id);
+  if (!n) return;
+  let body;
+  if (what === "name") {
+    const name = prompt(`给 ${n.hostname} 起个好认的名字（例如 build-win-01、gpu-a100-2）`, n.name);
+    if (name === null || !name.trim() || name.trim() === n.name) return;
+    body = { name: name.trim() };
+  } else {
+    const cur = Object.entries(n.labels || {}).map(([k, v]) => (v ? `${k}=${v}` : k)).join(", ");
+    const text = prompt("标签，用逗号分隔，例如 role=build, gpu=a100, owner=louis（清空即删除全部标签）", cur);
+    if (text === null) return;
+    body = { labels: parseLabels(text) };
+  }
+  try {
+    await api("PATCH", `/v1/api/nodes/${id}`, body);
+    toast("已保存");
+    if ($("#dlg-admin").open) setTimeout(() => openAdmin(), 150);
+  } catch (e) { toast("保存失败：" + e.message); }
+}
+
 async function renameSession() {
   const s = S.sessions.get(S.selected);
   const title = prompt("对话标题", s?.title || "");
@@ -2095,6 +2181,7 @@ function showApp() {
 // (even with the hub unreachable) and then catches up with what changed.
 async function boot() {
   if (!S.token) return showLogin();
+  fetch("/healthz").then((r) => r.json()).then((h) => { S.hubVersion = h.version; if (S.view === "fleet") renderFleet(); }).catch(() => {});
   const cached = await restoreCache();
   if (cached) { showApp(); setConn("down"); $("#conn").textContent = "正在同步…"; }
   try {

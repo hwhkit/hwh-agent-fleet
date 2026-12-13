@@ -111,8 +111,10 @@ func (s *SQLite) Close() error { return s.db.Close() }
 // missing tables, so existing databases get them via ALTER TABLE here.
 // Additive and idempotent: safe on every start.
 var addedColumns = []struct{ table, column, ddl string }{
-	{"sessions", "git_summary", "TEXT"},  // V0.3
-	{"api_tokens", "expires_at", "TEXT"}, // V0.5
+	{"sessions", "git_summary", "TEXT"},                         // V0.3
+	{"api_tokens", "expires_at", "TEXT"},                        // V0.5
+	{"enroll_tokens", "max_uses", "INTEGER NOT NULL DEFAULT 1"}, // V0.7
+	{"enroll_tokens", "uses", "INTEGER NOT NULL DEFAULT 0"},     // V0.7
 }
 
 // postMigrate runs after addedColumns: DDL that references an added

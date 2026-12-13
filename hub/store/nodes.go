@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -49,6 +50,13 @@ func (s *SQLite) CreateEnrollToken(ctx context.Context, req proto.CreateEnrollTo
 	if ttl <= 0 {
 		ttl = proto.DefaultEnrollTTLSec
 	}
+	uses := req.MaxUses
+	if uses < 1 {
+		uses = 1
+	}
+	if uses > proto.MaxEnrollUses {
+		return "", time.Time{}, badRequest(fmt.Sprintf("max_uses is at most %d", proto.MaxEnrollUses))
+	}
 	tok := randomToken()
 	exp := time.Now().UTC().Add(time.Duration(ttl) * time.Second)
 	err := s.tx(ctx, func(t *txn) error {
@@ -58,22 +66,24 @@ func (s *SQLite) CreateEnrollToken(ctx context.Context, req proto.CreateEnrollTo
 				return notFound("machine group", g)
 			}
 		}
-		_, err := t.exec(`INSERT INTO enroll_tokens(id, token_sha256, machine_group_ids, labels, state, expires_at, created_at)
-			VALUES (?,?,?,?,?,?,?)`, proto.NewID(proto.PrefixEnrollToken), HashToken(tok),
+		_, err := t.exec(`INSERT INTO enroll_tokens(id, token_sha256, machine_group_ids, labels, state, expires_at, created_at, max_uses)
+			VALUES (?,?,?,?,?,?,?,?)`, proto.NewID(proto.PrefixEnrollToken), HashToken(tok),
 			mustJSON(orEmpty(req.MachineGroupIDs)), mustJSON(orEmptyMap(req.Labels)), proto.EnrollActive,
-			exp.Format(time.RFC3339Nano), now())
+			exp.Format(time.RFC3339Nano), now(), uses)
 		return err
 	})
 	return tok, exp, err
 }
 
-// Enroll consumes a one-time token and registers a node.
+// Enroll consumes one use of a token and registers a node. A multi-use
+// token (V0.7) stays active until its last use.
 func (s *SQLite) Enroll(ctx context.Context, req proto.EnrollRequest) (proto.Node, error) {
 	var node proto.Node
 	err := s.tx(ctx, func(t *txn) error {
 		var id, groups, labels, state, exp string
-		err := t.row(`SELECT id, machine_group_ids, labels, state, expires_at FROM enroll_tokens WHERE token_sha256 = ?`,
-			HashToken(req.Token)).Scan(&id, &groups, &labels, &state, &exp)
+		var uses, maxUses int
+		err := t.row(`SELECT id, machine_group_ids, labels, state, expires_at, uses, max_uses FROM enroll_tokens WHERE token_sha256 = ?`,
+			HashToken(req.Token)).Scan(&id, &groups, &labels, &state, &exp, &uses, &maxUses)
 		if isNoRows(err) {
 			return &proto.APIError{Code: proto.ErrUnauthorized, Message: "invalid enroll token"}
 		} else if err != nil {
@@ -99,7 +109,13 @@ func (s *SQLite) Enroll(ctx context.Context, req proto.EnrollRequest) (proto.Nod
 			node.EnrolledAt.Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
-		if _, err := t.exec(`UPDATE enroll_tokens SET state = ?, used_by_node = ? WHERE id = ?`, proto.EnrollUsed, node.ID, id); err != nil {
+		// The last use moves the token to used (checked above); earlier
+		// uses of a multi-use token only count.
+		next := proto.EnrollTokenState(state)
+		if uses+1 >= maxUses {
+			next = proto.EnrollUsed
+		}
+		if _, err := t.exec(`UPDATE enroll_tokens SET state = ?, uses = uses + 1, used_by_node = ? WHERE id = ?`, next, node.ID, id); err != nil {
 			return err
 		}
 		var gids []string

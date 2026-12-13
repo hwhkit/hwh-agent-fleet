@@ -220,7 +220,7 @@ const (
 )
 
 var EnrollTokenMachine = NewMachine("EnrollToken",
-	"Single use; the hub stores only SHA-256(token).",
+	"Single use unless created with max_uses > 1 (V0.7): it then stays active until its last use. The hub stores only SHA-256(token).",
 	[]EnrollTokenState{EnrollActive, EnrollUsed, EnrollExpired, EnrollRevoked},
 	[]EnrollTokenState{EnrollActive},
 	[]EnrollTokenState{EnrollUsed, EnrollExpired, EnrollRevoked},

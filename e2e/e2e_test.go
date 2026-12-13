@@ -181,6 +181,19 @@ func TestEndToEnd(t *testing.T) {
 		Data: filepath.Join(root, "n2", "d")}, ts.URL, tok.Token, "e2e"); err == nil {
 		t.Fatal("enroll token must be single-use")
 	}
+	// V0.7: one token for a rollout; spent by its last use.
+	var multi proto.CreateEnrollTokenResponse
+	e.do("POST", "/v1/api/enroll-tokens", proto.CreateEnrollTokenRequest{MaxUses: 2}, &multi)
+	if multi.MaxUses != 2 || !strings.Contains(multi.InstallCommand["linux"], "fleet-daemon install") {
+		t.Fatalf("multi-use token: %+v", multi)
+	}
+	for i, ok := range []bool{true, true, false} {
+		dir := filepath.Join(root, fmt.Sprintf("m%d", i))
+		_, err := daemon.Enroll(ctx, daemon.Paths{Config: filepath.Join(dir, "c"), State: filepath.Join(dir, "s"), Data: filepath.Join(dir, "d")}, ts.URL, multi.Token, "e2e")
+		if (err == nil) != ok {
+			t.Fatalf("multi-use enroll %d: ok=%v err=%v", i+1, ok, err)
+		}
+	}
 
 	work := filepath.Join(root, "work")
 	os.MkdirAll(work, 0o755)

@@ -563,3 +563,13 @@ button.link:hover { background: none; color: var(--accent-text); }
 table.batch { max-width: 1100px; }
 table.batch tr.clickable { cursor: pointer; } table.batch tr.clickable:hover td { background: var(--fill); }
 .b-sum { max-width: 460px; overflow-wrap: anywhere; color: var(--text-2); } .nowrap { white-space: nowrap; }
+
+/* V0.7 · fleet health */
+details.health { margin-bottom: 18px; padding: 10px 14px; border-radius: var(--r); background: var(--surface); box-shadow: var(--shadow-sm), 0 0 0 0.5px var(--sep); max-width: 1100px; }
+details.health summary { list-style: none; display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; font-size: 13px; }
+details.health summary::-webkit-details-marker { display: none; }
+details.health summary svg.i { color: var(--orange-text); }
+details.health ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 2px; }
+details.health li { display: flex; align-items: center; gap: 10px; font-size: 13px; padding: 5px 4px; border-top: 1px solid var(--sep); }
+details.health li > span:nth-of-type(2) { flex: 1; color: var(--text-2); }
+button.link.small { font-size: 13px; white-space: nowrap; }

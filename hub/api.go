@@ -185,11 +185,17 @@ func (s *Server) handleCreateEnrollToken(w http.ResponseWriter, r *http.Request)
 		writeError(w, err)
 		return
 	}
+	// enroll, then install as a login service so the node survives reboots
+	// (V0.7; "run" only lasted until the terminal closed).
 	cmd := "fleet-daemon enroll --hub " + s.cfg.PublicURL + " --token " + tok
-	writeJSON(w, http.StatusCreated, proto.CreateEnrollTokenResponse{Token: tok, ExpiresAt: exp, InstallCommand: map[string]string{
-		"linux":   cmd + " && fleet-daemon run",
-		"darwin":  cmd + " && fleet-daemon run",
-		"windows": strings.Replace(cmd, "fleet-daemon", "fleet-daemon.exe", 1) + "; fleet-daemon.exe run",
+	uses := req.MaxUses
+	if uses < 1 {
+		uses = 1
+	}
+	writeJSON(w, http.StatusCreated, proto.CreateEnrollTokenResponse{Token: tok, ExpiresAt: exp, MaxUses: uses, InstallCommand: map[string]string{
+		"linux":   cmd + " && fleet-daemon install",
+		"darwin":  cmd + " && fleet-daemon install",
+		"windows": strings.Replace(cmd, "fleet-daemon", "fleet-daemon.exe", 1) + "; fleet-daemon.exe install",
 	}})
 }
 
