@@ -71,7 +71,9 @@ async function loadSnapshot() {
   const snap = await api("GET", "/v1/api/snapshot");
   upsert(S.nodes, snap.nodes); upsert(S.mgroups, snap.machine_groups); upsert(S.goals, snap.goal_groups);
   upsert(S.projects, snap.projects); upsert(S.sessions, snap.sessions); upsert(S.approvals, snap.approvals);
+  S.emergency = snap.emergency;
   S.cursor = snap.hub_seq;
+  renderEmergency();
 }
 
 const ENTITY_MAP = { node: "nodes", machine_group: "mgroups", goal_group: "goals", project: "projects", session: "sessions" };
@@ -85,6 +87,9 @@ function applyChanges(resp) {
       if (c.op === "delete") S[key].delete(c.entity_id); else S[key].set(c.entity_id, c.data);
     } else if (c.entity === "approval") {
       if (c.data?.state === "pending") S.approvals.set(c.entity_id, c.data); else S.approvals.delete(c.entity_id);
+    } else if (c.entity === "setting" && c.entity_id === "emergency_stop") {
+      S.emergency = c.data;
+      renderEmergency();
     }
     if (S.selected && (c.entity_id === S.selected || c.data?.session_id === S.selected)) touchedSelected = true;
   }
@@ -233,6 +238,7 @@ function renderDrawerHead() {
     send: ["idle", "awaiting_input", "failed"].includes(st),
   };
   const goal = s.goal_group_id ? S.goals.get(s.goal_group_id)?.name : "—";
+  const batch = s.dispatch_id ? [...S.sessions.values()].filter((x) => x.dispatch_id === s.dispatch_id).length : 0;
   $("#dh").innerHTML = `
     <div class="row"><h2>${esc(s.title)}</h2><span class="badge b-${attention(st)}">${esc(STATE_LABEL[st] || st)}</span><button data-action="close-drawer" title="关闭">✕</button></div>
     <dl class="kv">
@@ -247,6 +253,7 @@ function renderDrawerHead() {
       <button data-action="interrupt" ${can.interrupt ? "" : "disabled"}>中断当前回合</button>
       <button data-action="resume" ${can.resume ? "" : "disabled"}>恢复</button>
       <button data-action="stop" class="danger" ${can.stop ? "" : "disabled"}>停止会话</button>
+      ${batch > 1 ? `<button data-action="stop-dispatch" data-id="${esc(s.dispatch_id)}" class="danger" title="停止同一次派发的 ${batch} 个会话">停止整批（${batch}）</button>` : ""}
     </div>`;
   const pending = [...S.approvals.values()].filter((a) => a.session_id === s.id);
   $("#df").innerHTML = `
@@ -335,22 +342,44 @@ function openDispatch() {
       <label>目标机器组（并集；与节点同时选择时取交集）</label>${checks([...S.mgroups.values()].map((g) => [g.id, g.name]), "mgrp")}
       <label>目标节点</label>${checks([...S.nodes.values()].map((n) => [n.id, `${n.name}${n.presence === "online" ? "" : "（离线，将排队）"}`]), "node")}
       <label>离线排队有效期（小时，留空为一直等待）</label><input name="ttl" type="number" min="1" step="1">
+      <div id="dispatch-preview"></div>
       <p id="dispatch-msg" class="error"></p>
     </div>
-    <div class="dlg-foot"><button value="cancel" formnovalidate>取消</button><button class="primary" id="dispatch-submit" value="ok">派发</button></div>
+    <div class="dlg-foot"><button value="cancel" formnovalidate>取消</button><button class="primary" id="dispatch-submit" value="ok">预览目标</button></div>
   </form>`;
   if (!S.projects.size) $("#dispatch-msg").textContent = "请先在「节点与配置 → 项目」中登记项目及其在节点上的路径。";
-  $("#dispatch-form").addEventListener("submit", async (ev) => {
+  // Two steps (protocol.md §5.1): preview what the selector resolves to,
+  // then confirm. Any edit sends the dialog back to the preview step.
+  let previewed = null;
+  const form = $("#dispatch-form");
+  const reset = () => {
+    previewed = null;
+    $("#dispatch-preview").innerHTML = "";
+    $("#dispatch-submit").textContent = "预览目标";
+    $("#dispatch-submit").disabled = false;
+  };
+  form.addEventListener("input", reset);
+  form.addEventListener("submit", async (ev) => {
     if (ev.submitter?.value !== "ok") return;
     ev.preventDefault();
+    if (S.emergency?.engaged) { $("#dispatch-msg").textContent = "急停已启用，解除后才能派发。"; return; }
     const f = new FormData(ev.target);
     const body = {
       instruction: f.get("instruction"), autonomy: f.get("autonomy") || undefined, goal_group_id: f.get("goal") || undefined,
       ttl_sec: f.get("ttl") ? Number(f.get("ttl")) * 3600 : undefined,
       target: { agent_kind: f.get("agent"), project_id: f.get("project"), machine_group_ids: f.getAll("mgrp"), node_ids: f.getAll("node") },
     };
+    $("#dispatch-msg").textContent = "";
     $("#dispatch-submit").disabled = true;
     try {
+      if (!previewed) {
+        const p = await api("POST", "/v1/api/dispatches/preview", body);
+        previewed = p;
+        renderPreview(p);
+        $("#dispatch-submit").textContent = p.targets.length ? `确认派发到 ${p.targets.length} 个节点` : "没有可派发的节点";
+        $("#dispatch-submit").disabled = !p.targets.length;
+        return;
+      }
       const r = await api("POST", "/v1/api/dispatches", body, { "Idempotency-Key": uuid() });
       dlg.close();
       toast(`已派发到 ${r.sessions.length} 个会话` + (r.skipped?.length ? `，跳过 ${r.skipped.length} 个节点` : ""));
@@ -360,6 +389,52 @@ function openDispatch() {
     }
   });
   dlg.showModal();
+}
+
+function renderPreview(p) {
+  const online = p.targets.filter((t) => t.presence === "online").length;
+  const auto = p.autonomy === "full_auto" ? "全自动直跑" : "关键节点暂停审批";
+  $("#dispatch-preview").innerHTML = `<div class="preview">
+    <div class="section-title">将创建 ${p.targets.length} 个会话 · ${online} 个节点在线立即执行，${p.targets.length - online} 个离线排队 · ${auto}</div>
+    <ul>${p.targets.map((t) => `<li>${esc(t.node_name)} <span class="muted">${t.presence === "online" ? "在线" : "离线排队"} · <span class="mono">${esc(t.workdir)}</span></span></li>`).join("")}</ul>
+    ${p.truncated ? `<p class="muted">另有 ${p.truncated} 个节点超出 max_nodes，不会派发</p>` : ""}
+    ${p.skipped?.length ? `<div class="section-title">跳过 ${p.skipped.length} 个节点</div><ul>${p.skipped.map((s) =>
+      `<li>${esc(nodeName(s.node_id))} <span class="muted">${esc(s.reason)}</span></li>`).join("")}</ul>` : ""}
+  </div>`;
+}
+
+// ---------------------------------------------------------------- emergency stop
+function renderEmergency() {
+  const e = S.emergency || {};
+  const btn = $("#btn-estop");
+  btn.textContent = e.engaged ? "解除急停" : "急停";
+  btn.classList.toggle("engaged", !!e.engaged);
+  const bar = $("#estop-bar");
+  bar.classList.toggle("hidden", !e.engaged);
+  if (e.engaged) bar.textContent = `急停已启用（${e.by || ""} · ${e.at ? ago(e.at) : ""}）${e.reason ? "：" + e.reason : ""}。所有派发与追加指令已暂停。`;
+  $("#btn-dispatch").disabled = !!e.engaged;
+}
+
+async function toggleEmergency() {
+  const engaged = !S.emergency?.engaged;
+  let reason = "";
+  if (engaged) {
+    reason = prompt("急停会立即停止所有进行中的托管会话，并暂停新的派发与追加指令。\n请输入原因：", "");
+    if (reason === null) return;
+  } else if (!confirm("解除急停？之后可以重新派发任务。")) return;
+  try {
+    S.emergency = await api("POST", "/v1/api/emergency-stop", { engaged, reason });
+    renderEmergency();
+    toast(engaged ? `急停已启用，已停止 ${S.emergency.stopped || 0} 个会话` : "急停已解除");
+  } catch (e) { toast("操作失败：" + e.message); }
+}
+
+async function stopDispatch(id) {
+  if (!confirm("停止这次派发产生的全部会话？")) return;
+  try {
+    const r = await api("POST", `/v1/api/dispatches/${id}/stop`);
+    toast(`已对 ${r.stopping.length} 个会话发出停止`);
+  } catch (e) { toast("操作失败：" + e.message); }
 }
 
 // ---------------------------------------------------------------- admin
@@ -488,6 +563,7 @@ document.addEventListener("click", (ev) => {
     case "deny": return decide(t.dataset.id, "deny");
     case "close-admin": return $("#dlg-admin").close();
     case "node-admin": return nodeAdmin(t.dataset.id, t.dataset.to);
+    case "stop-dispatch": return stopDispatch(t.dataset.id);
   }
 });
 document.addEventListener("submit", (ev) => {
@@ -499,6 +575,7 @@ document.addEventListener("keydown", (ev) => {
 });
 $("#btn-dispatch").onclick = openDispatch;
 $("#btn-admin").onclick = () => openAdmin();
+$("#btn-estop").onclick = toggleEmergency;
 setInterval(() => S.sessions.size && renderBoard(), 60000); // refresh "x 分钟前"
 
 // ---------------------------------------------------------------- boot

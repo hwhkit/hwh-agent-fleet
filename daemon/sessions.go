@@ -315,6 +315,10 @@ func (m *SessionManager) spawn(id string) error {
 	}
 	defer logf.Close()
 	cmd.Stdout, cmd.Stderr, cmd.Stdin = logf, logf, nil
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
+	}
+	cmd.Env = m.d.policy.FilterEnv(cmd.Env) // runners and agents inherit the filtered env
 	if err := startDetached(cmd); err != nil {
 		return err
 	}

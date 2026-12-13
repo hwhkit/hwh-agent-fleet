@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -32,6 +34,51 @@ type Policy struct {
 	MaxConcurrent       int                                   `json:"max_concurrent_sessions"` // 0 = unlimited
 	AgentOptions        map[proto.AgentKind]map[string]string `json:"agent_options,omitempty"` // e.g. claude_code.full_auto_mode
 	ExtraPaths          []string                              `json:"extra_paths,omitempty"`   // prepended to PATH; ~ and $VARS expand
+	// EnvDeny lists environment variable names (shell globs such as "AWS_*"
+	// or "*_SECRET") that runners and agents never inherit from the daemon.
+	// nil means DefaultEnvDeny; an explicit [] disables filtering.
+	EnvDeny []string `json:"env_deny,omitempty"`
+}
+
+// DefaultEnvDeny keeps hub credentials that may sit in the same service
+// environment away from agents. Agent auth variables such as
+// ANTHROPIC_API_KEY are deliberately not on it.
+var DefaultEnvDeny = []string{"FLEET_ADMIN_TOKEN", "AGENT_FLEET_ENROLL_TOKEN"}
+
+// FilterEnv drops variables matching EnvDeny (case-insensitive on Windows,
+// where environment names are case-insensitive).
+func (p Policy) FilterEnv(env []string) []string {
+	deny := p.EnvDeny
+	if deny == nil {
+		deny = DefaultEnvDeny
+	}
+	if len(deny) == 0 {
+		return env
+	}
+	out := env[:0:0]
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if !envDenied(name, deny) {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+func envDenied(name string, deny []string) bool {
+	n := name
+	if runtime.GOOS == "windows" {
+		n = strings.ToUpper(n)
+	}
+	for _, pat := range deny {
+		if runtime.GOOS == "windows" {
+			pat = strings.ToUpper(pat)
+		}
+		if ok, _ := path.Match(pat, n); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // PathAllowed reports whether dir is under one of the allowed roots.

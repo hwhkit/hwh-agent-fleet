@@ -53,11 +53,11 @@ supersedes: plans/2026-12-13-m0.5-revision-and-roadmap/plan.md（排期部分；
 
 ## 4. V0.2 百台批量与安全治理
 
-- [ ] **U-15 批量派发**：`POST /v1/api/dispatches/preview`（按目标组 / 机器组 / 节点 + 项目解析出目标节点，返回可执行、离线排队与被拒原因）、`POST /v1/api/dispatches`（一次创建多个会话，记录 `dispatch_id`）、`POST /v1/api/dispatches/{id}/stop`。
-- [ ] **急停**：`POST /v1/api/emergency-stop`，停止所有活跃会话并隔离新派发，直到解除。
-- [ ] **U-18 安全基础**：纳管接口按来源 IP 限流；daemon 侧 `env_deny` 黑名单（默认拒绝 `*_TOKEN`、`*_KEY`、`*_SECRET` 等）。
-- [ ] **U-11 数据治理**：`events` 按保留期清理（`-retain-days`）；`fleet-hub backup <file>` 用 `VACUUM INTO` 热备份。
-- [ ] GUI：批量派发弹窗先预览再确认；急停按钮。
+- [x] **U-15 批量派发**：`POST /v1/api/dispatches/preview`（按目标组 / 机器组 / 节点 + 项目解析出目标节点，返回可执行、离线排队与被拒原因）、`POST /v1/api/dispatches`（一次创建多个会话，记录 `dispatch_id`）、`POST /v1/api/dispatches/{id}/stop`。
+- [x] **急停**：`POST /v1/api/emergency-stop`，停止所有活跃会话并隔离新派发，直到解除。
+- [x] **U-18 安全基础**：纳管接口按来源 IP 限流；daemon 侧 `env_deny` 黑名单（支持 `AWS_*`、`*_SECRET` 这类通配；默认只拦截 Hub 管理令牌，不拦截 Agent 自身登录所需的 `ANTHROPIC_API_KEY` 等）。
+- [x] **U-11 数据治理**：`events` 按保留期清理（`-retain-days`）；`fleet-hub backup <file>` 用 `VACUUM INTO` 热备份。
+- [x] GUI：批量派发弹窗先预览再确认；急停按钮。
 
 ## 5. V0.3 异构 Agent 与可观测
 

@@ -20,6 +20,10 @@ type Config struct {
 	DBPath       string
 	HeartbeatSec int
 	GUI          fs.FS // optional static console served at /
+	Version      string
+
+	RetainDays      int // archived events older than this are pruned (0 = keep)
+	EnrollPerMinute int // per source IP; 0 = default 10
 }
 
 type Server struct {
@@ -33,6 +37,7 @@ type Server struct {
 	nodes    map[string]*nodeConn // live node connections
 
 	tickets tickets
+	enroll  *rateLimiter
 }
 
 func New(cfg Config, st *store.SQLite, log *slog.Logger) *Server {
@@ -40,8 +45,12 @@ func New(cfg Config, st *store.SQLite, log *slog.Logger) *Server {
 		cfg.HeartbeatSec = proto.DefaultHeartbeatSec
 	}
 	cfg.PublicURL = strings.TrimRight(cfg.PublicURL, "/")
+	if cfg.EnrollPerMinute <= 0 {
+		cfg.EnrollPerMinute = 10
+	}
 	s := &Server{cfg: cfg, store: st, log: log, mux: http.NewServeMux(),
-		changeCh: make(chan struct{}), nodes: map[string]*nodeConn{}}
+		changeCh: make(chan struct{}), nodes: map[string]*nodeConn{},
+		enroll: newRateLimiter(cfg.EnrollPerMinute, time.Minute)}
 	st.SetNotifiers(s.notifyChange, s.wakeNode)
 	s.routes()
 	return s
@@ -67,12 +76,37 @@ func (s *Server) Start(ctx context.Context) {
 			}
 		}
 	}()
+	go func() {
+		t := time.NewTicker(6 * time.Hour)
+		defer t.Stop()
+		for {
+			s.prune(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+}
+
+// prune applies the retention policy (V0.2, review U-11).
+func (s *Server) prune(ctx context.Context) {
+	if s.cfg.RetainDays <= 0 {
+		return
+	}
+	r, err := s.store.Prune(ctx, time.Now().AddDate(0, 0, -s.cfg.RetainDays))
+	if err != nil {
+		s.log.Error("prune", "err", err)
+	} else if r.Events+r.IdempotencyKeys+r.EnrollTokens > 0 {
+		s.log.Info("pruned", "events", r.Events, "idempotency_keys", r.IdempotencyKeys, "enroll_tokens", r.EnrollTokens)
+	}
 }
 
 // routes is the authoritative route table; it mirrors protocol.md §5.1 and §7.
 func (s *Server) routes() {
 	// Node plane
-	s.mux.HandleFunc("POST /v1/enroll", s.handleEnroll)
+	s.mux.HandleFunc("POST /v1/enroll", s.limitEnroll(s.handleEnroll))
 	s.mux.HandleFunc("GET /v1/node/connect", s.handleNodeConnect)
 
 	// GUI plane (operator bearer auth)
@@ -101,12 +135,16 @@ func (s *Server) routes() {
 	api("POST /v1/api/sessions/{id}/messages", s.idempotent(s.handleFollowUp))
 	api("POST /v1/api/sessions/{id}/{action}", s.handleSessionAction)
 	api("POST /v1/api/dispatches", s.idempotent(s.handleDispatch))
+	api("POST /v1/api/dispatches/preview", s.handleDispatchPreview)
+	api("POST /v1/api/dispatches/{id}/stop", s.handleStopDispatch)
+	api("GET /v1/api/emergency-stop", s.handleGetEmergency)
+	api("POST /v1/api/emergency-stop", s.handleSetEmergency)
 	api("GET /v1/api/approvals", s.handleListApprovals)
 	api("POST /v1/api/approvals/{id}/decision", s.handleDecision)
 	api("POST /v1/api/enroll-tokens", s.handleCreateEnrollToken)
 
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proto": proto.ProtocolVersion})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proto": proto.ProtocolVersion, "version": s.cfg.Version})
 	})
 	if s.cfg.GUI != nil {
 		s.mux.Handle("GET /", http.FileServerFS(s.cfg.GUI))

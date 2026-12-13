@@ -76,6 +76,7 @@ const (
 	EntityDispatch     EntityType = "dispatch"
 	EntityCommand      EntityType = "command"
 	EntityApproval     EntityType = "approval"
+	EntitySetting      EntityType = "setting" // hub-wide switches, e.g. emergency_stop
 )
 
 type ChangeOp string
@@ -110,6 +111,7 @@ type Snapshot struct {
 	Projects      []Project      `json:"projects"`
 	Sessions      []Session      `json:"sessions"`
 	Approvals     []Approval     `json:"approvals"` // pending only
+	Emergency     EmergencyState `json:"emergency"`
 }
 
 // ===== Requests =====
@@ -136,6 +138,48 @@ type SkippedTarget struct {
 	Code   ErrorCode `json:"code"` // policy_denied | unsupported (agent missing) | forbidden (cordoned)
 	Reason string    `json:"reason"`
 }
+
+// DispatchPreview is POST /v1/api/dispatches/preview: what a dispatch with
+// the same request would do, without writing anything (review U-15).
+type DispatchPreview struct {
+	Targets  []DispatchTarget `json:"targets"`
+	Skipped  []SkippedTarget  `json:"skipped,omitempty"`
+	Autonomy Autonomy         `json:"autonomy"` // after the goal/project override chain
+	// Matched nodes dropped because target.max_nodes was reached.
+	Truncated int `json:"truncated,omitempty"`
+}
+
+type DispatchTarget struct {
+	NodeID   string       `json:"node_id"`
+	NodeName string       `json:"node_name"`
+	Presence NodePresence `json:"presence"` // offline targets queue until the node returns
+	Workdir  string       `json:"workdir"`
+}
+
+// StopDispatchResponse is POST /v1/api/dispatches/{id}/stop.
+type StopDispatchResponse struct {
+	DispatchID string   `json:"dispatch_id"`
+	Stopping   []string `json:"stopping"` // session ids a stop was issued for
+}
+
+// EmergencyStopRequest is POST /v1/api/emergency-stop.
+type EmergencyStopRequest struct {
+	Engaged bool   `json:"engaged"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// EmergencyState is the fleet-wide kill switch. While engaged the hub stops
+// every active managed session and refuses new dispatches and follow-ups.
+// It is synced as entity "setting", id "emergency_stop".
+type EmergencyState struct {
+	Engaged bool      `json:"engaged"`
+	Reason  string    `json:"reason,omitempty"`
+	By      string    `json:"by,omitempty"`
+	At      time.Time `json:"at"`
+	Stopped int       `json:"stopped,omitempty"` // sessions a stop was issued for when engaged
+}
+
+const SettingEmergencyStop = "emergency_stop"
 
 type SendMessageRequest struct {
 	Text string `json:"text"`

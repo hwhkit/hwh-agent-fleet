@@ -134,3 +134,11 @@ code, .mono { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere
   .board { grid-template-columns: 1fr; }
   .counts { display: none; }
 }
+
+/* V0.2: emergency stop + dispatch preview */
+button.estop { color: var(--error); border-color: var(--error); font-weight: 600; }
+button.estop.engaged { background: var(--error); color: #fff; }
+.estop-bar { position: fixed; top: 52px; left: 0; right: 0; z-index: 20; padding: 8px 16px;
+  background: var(--error-bg); color: var(--error); border-bottom: 1px solid var(--error); font-weight: 600; }
+.preview { border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 12px 8px; margin-top: 12px; max-height: 240px; overflow: auto; }
+.preview ul { margin: 4px 0; padding-left: 18px; font-size: 13px; }

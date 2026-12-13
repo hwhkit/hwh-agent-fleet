@@ -165,3 +165,10 @@ CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, actor TEXT NOT NULL,
   action TEXT NOT NULL, entity TEXT, entity_id TEXT, detail TEXT
 );
+
+-- Hub-wide switches (V0.2): key -> JSON value, e.g. emergency_stop.
+CREATE TABLE IF NOT EXISTS hub_settings (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_by_at ON events(at);
+CREATE INDEX IF NOT EXISTS sessions_by_dispatch ON sessions(dispatch_id);

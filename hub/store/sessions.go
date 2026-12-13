@@ -151,27 +151,15 @@ func (s *SQLite) CreateDispatch(ctx context.Context, req proto.CreateDispatchReq
 		if err := t.row(`SELECT id FROM dispatches WHERE id = ?`, req.ID).Scan(&existing); err == nil {
 			return t.loadDispatchResponse(req.ID, &resp)
 		}
-		project, err := t.project(req.Target.ProjectID)
+		if err := t.checkEmergency(); err != nil {
+			return err
+		}
+		dp, err := t.planDispatch(req)
 		if err != nil {
 			return err
 		}
-		var goal proto.GoalGroup
-		if req.GoalGroupID != "" {
-			if goal, err = t.goalGroup(req.GoalGroupID); err != nil {
-				return err
-			}
-		}
-		nodes, err := t.resolveTargets(req.Target)
-		if err != nil {
-			return err
-		}
-		locs := map[string]string{}
-		for _, l := range project.Locations {
-			if _, ok := locs[l.NodeID]; !ok {
-				locs[l.NodeID] = l.Path
-			}
-		}
-		autonomy := proto.ResolveAutonomy(req.Autonomy, goal.DefaultAutonomy, project.DefaultAutonomy, "")
+		project, autonomy, plans := dp.project, dp.preview.Autonomy, dp.preview.Targets
+		resp.Skipped = dp.preview.Skipped
 		nowT := time.Now().UTC()
 		var deadline *time.Time
 		if req.TTLSec > 0 {
@@ -181,29 +169,6 @@ func (s *SQLite) CreateDispatch(ctx context.Context, req proto.CreateDispatchReq
 		d := proto.Dispatch{ID: req.ID, Instruction: req.Instruction, Target: req.Target, Autonomy: req.Autonomy,
 			WorkdirMode: req.WorkdirMode, GoalGroupID: req.GoalGroupID, CreatedBy: actor, CreatedAt: nowT}
 
-		type plan struct {
-			node proto.Node
-			path string
-		}
-		var plans []plan
-		for _, n := range nodes {
-			skip := func(code proto.ErrorCode, reason string) {
-				resp.Skipped = append(resp.Skipped, proto.SkippedTarget{NodeID: n.ID, Code: code, Reason: reason})
-			}
-			switch {
-			case n.AdminState != proto.NodeActive:
-				skip(proto.ErrForbidden, "node is "+string(n.AdminState))
-			case n.Agents != nil && !hasAgent(n.Agents, req.Target.AgentKind):
-				skip(proto.ErrUnsupported, string(req.Target.AgentKind)+" not installed")
-			case locs[n.ID] == "":
-				skip(proto.ErrUnsupported, "project has no location on this node")
-			default:
-				plans = append(plans, plan{n, locs[n.ID]})
-			}
-		}
-		if req.Target.MaxNodes > 0 && len(plans) > req.Target.MaxNodes {
-			plans = plans[:req.Target.MaxNodes]
-		}
 		if len(plans) == 0 {
 			return &proto.APIError{Code: proto.ErrUnsupported, Message: "no node matched the target",
 				Details: map[string]any{"skipped": resp.Skipped}}
@@ -219,16 +184,16 @@ func (s *SQLite) CreateDispatch(ctx context.Context, req proto.CreateDispatchReq
 		}
 		resp.Dispatch = d
 		for _, p := range plans {
-			sess := proto.Session{ID: proto.NewID(proto.PrefixSession), NodeID: p.node.ID, ProjectID: project.ID,
+			sess := proto.Session{ID: proto.NewID(proto.PrefixSession), NodeID: p.NodeID, ProjectID: project.ID,
 				AgentKind: req.Target.AgentKind, GoalGroupID: req.GoalGroupID, DispatchID: d.ID,
 				Origin: proto.OriginManaged, Title: titleOf(req.Instruction), State: proto.SessionPending,
-				Autonomy: autonomy, Workdir: p.path, CreatedAt: nowT, UpdatedAt: nowT}
+				Autonomy: autonomy, Workdir: p.Workdir, CreatedAt: nowT, UpdatedAt: nowT}
 			if err := t.insertSession(sess); err != nil {
 				return err
 			}
 			turnID := proto.NewID(proto.PrefixTurn)
 			cmd, err := proto.NewCommand(proto.CmdSessionStart, sess.ID, proto.SessionStartBody{
-				AgentKind: sess.AgentKind, Project: proto.ProjectRef{ID: project.ID, VCSRemote: project.VCSRemote, Path: p.path},
+				AgentKind: sess.AgentKind, Project: proto.ProjectRef{ID: project.ID, VCSRemote: project.VCSRemote, Path: p.Workdir},
 				WorkdirMode: req.WorkdirMode, TurnID: turnID, Instruction: req.Instruction, Autonomy: autonomy})
 			if err != nil {
 				return err
@@ -237,7 +202,7 @@ func (s *SQLite) CreateDispatch(ctx context.Context, req proto.CreateDispatchReq
 			if err := t.insertTurn(proto.Turn{ID: turnID, SessionID: sess.ID, Index: 1, CommandID: cmd.CommandID, Input: req.Instruction}); err != nil {
 				return err
 			}
-			if _, err := t.enqueueCommand(p.node.ID, cmd); err != nil {
+			if _, err := t.enqueueCommand(p.NodeID, cmd); err != nil {
 				return err
 			}
 			resp.Sessions = append(resp.Sessions, sess)
@@ -417,6 +382,9 @@ func (s *SQLite) FollowUp(ctx context.Context, sessionID, text, actor string) (p
 		if sess.Origin != proto.OriginManaged {
 			return &proto.APIError{Code: proto.ErrConflict, Message: "observed sessions are read-only; adopt first"}
 		}
+		if err := t.checkEmergency(); err != nil {
+			return err
+		}
 		if !proto.AcceptsFollowUp(sess.State) {
 			return &proto.TransitionError{Machine: "Session", From: string(sess.State), To: string(proto.SessionRunning)}
 		}
@@ -458,7 +426,16 @@ func (s *SQLite) FollowUp(ctx context.Context, sessionID, text, actor string) (p
 // SessionAction handles interrupt | stop | resume | read.
 func (s *SQLite) SessionAction(ctx context.Context, sessionID, action, actor string) (proto.Session, error) {
 	var sess proto.Session
-	err := s.tx(ctx, func(t *txn) error {
+	err := s.tx(ctx, func(t *txn) (err error) {
+		sess, err = t.sessionAction(sessionID, action, actor)
+		return err
+	})
+	return sess, err
+}
+
+func (t *txn) sessionAction(sessionID, action, actor string) (proto.Session, error) {
+	var sess proto.Session
+	err := func() error {
 		var err error
 		if sess, err = t.session(sessionID); err != nil {
 			return err
@@ -511,7 +488,7 @@ func (s *SQLite) SessionAction(ctx context.Context, sessionID, action, actor str
 			return err
 		}
 		return t.audit(actor, "session."+action, proto.EntitySession, sessionID, nil)
-	})
+	}()
 	return sess, err
 }
 

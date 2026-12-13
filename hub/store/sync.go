@@ -71,7 +71,10 @@ func (s *SQLite) Snapshot(ctx context.Context) (proto.Snapshot, error) {
 	if snap.Sessions, err = s.ListSessions(ctx, proto.SessionFilter{}); err != nil {
 		return snap, err
 	}
-	snap.Approvals, err = s.PendingApprovals(ctx)
+	if snap.Approvals, err = s.PendingApprovals(ctx); err != nil {
+		return snap, err
+	}
+	snap.Emergency, err = s.Emergency(ctx)
 	return snap, err
 }
 
