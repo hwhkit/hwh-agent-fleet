@@ -414,3 +414,31 @@ td .mono { color: var(--text-3); }
 .lede a { color: var(--accent-text); text-decoration: none; }
 .lede a:hover { text-decoration: underline; }
 [hidden] { display: none !important; }
+
+/* quick task composer (V0.6): one sentence, chips for where and with what */
+.empty-inner { width: min(720px, 100%); display: grid; gap: 8px; text-align: center; }
+.empty-inner .quick { margin-top: 14px; text-align: left; }
+.quick { position: relative; padding: 12px 12px 10px 16px; }
+.quick textarea { min-height: 64px; }
+.qrow { display: flex; align-items: center; gap: 8px; }
+.qchips { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; }
+.qchip { gap: 6px; padding: 4px 8px 4px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 500; background: var(--fill); max-width: 240px; }
+.qchip svg.i { width: 13px; height: 13px; color: var(--text-3); }
+.qchip svg.i:last-child { width: 12px; height: 12px; }
+.qchip .sd { width: 7px; height: 7px; }
+.qchip.warn { color: var(--orange-text); background: var(--orange-fill); }
+.qchip.quiet-chip { background: transparent; color: var(--text-2); }
+.qchip.quiet-chip[aria-expanded="true"] { color: var(--accent-text); }
+.qmore { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; padding-top: 10px; margin-top: 4px; border-top: 1px solid var(--sep); }
+.qmore a { color: var(--accent-text); text-decoration: none; font-size: 13px; }
+.qmore .field span { line-height: 1; }
+.qhint { margin: 0; font-size: 12px; color: var(--orange-text); }
+.qhint:empty, #quick-msg:empty { display: none; }
+#chip-pop, #mention-pop { right: auto; width: 340px; top: calc(100% - 6px); max-height: 360px; grid-template-rows: none; align-content: start; overflow-y: auto; }
+#mention-pop { left: 14px; top: 64px; }
+.ptitle { font-size: 11px; font-weight: 600; color: var(--text-3); padding: 8px 8px 2px; }
+#dir-input { margin: 2px 2px 4px; width: calc(100% - 4px); }
+.mopt > svg.i:first-child { color: var(--text-3); width: 14px; height: 14px; }
+@media (max-width: 760px) { .qmore { grid-template-columns: 1fr; } #chip-pop, #mention-pop { width: calc(100% - 24px); left: 12px !important; } }
+.failed-note { margin-left: 30px; display: grid; gap: 2px; padding: 10px 12px; border-radius: 10px; background: var(--red-fill); color: var(--red-text); font-size: 13px; overflow-wrap: anywhere; }
+.failed-note span { color: var(--text); }

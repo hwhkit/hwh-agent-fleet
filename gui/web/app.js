@@ -396,32 +396,30 @@ function render() {
   renderEmergency();
   if (S.view === "session") { renderConvoHead(); renderDock(); }
   if (S.view === "empty") renderEmpty();
+  if (S.view === "new" && $("#quick-form")) renderQuickChips();
   $("#btn-new").classList.toggle("on", S.view === "new");
   $("#app").classList.toggle("list-open", S.view === "empty");
 }
 
+// The empty view is the quick composer, so starting work needs no click.
+// It is built once and then only its chips follow updates, so typing is
+// never interrupted.
 function renderEmpty() {
-  const m = S.nodes.get(S.machine);
-  if (m) {
-    $("#main").innerHTML = `<div class="empty">
-      <h2>${esc(m.name)}</h2>
-      <p>${m.presence === "online" ? "在线" : "离线，新会话会排队，机器上线后执行"}${machineAgents(m) ? ` · ${esc(machineAgents(m))}` : " · 未检测到智能体"}</p>
-      <div class="buttons"><button class="primary" data-action="new" ${m.admin_state === "active" ? "" : "disabled"}>${icon("plus")}在这台机器上新建会话</button></div>
-      ${m.admin_state === "cordoned" ? `<p class="muted">这台机器已隔离，不接收新会话。</p>` : ""}
-    </div>`;
+  if ($("#quick-form") && $("#main .empty")?.dataset.machine === S.machine) return renderQuickChips();
+  if (!S.nodes.size) {
+    $("#main").innerHTML = `<div class="empty"><h2>欢迎使用 agent-fleet</h2>
+      <p>先纳管一台机器：在右侧「纳管新机器」生成令牌，在目标机器上执行给出的命令。</p>
+      <div class="buttons"><button class="primary" data-admin="enroll">${icon("key")}纳管新机器</button></div></div>`;
     return;
   }
-  const online = [...S.nodes.values()].filter((n) => n.presence === "online").length;
-  $("#main").innerHTML = `<div class="empty">
-    <h2>${S.nodes.size ? "选择一个对话" : "欢迎使用 agent-fleet"}</h2>
-    <p>${S.nodes.size
-      ? `${online ? `${online} 台机器在线。` : "当前没有机器在线，派发的任务会排队等待。"}从左侧打开对话，或派发一个新任务。`
-      : "先纳管一台机器：在右侧「纳管新机器」生成令牌，在目标机器上执行给出的命令。"}</p>
-    <div class="buttons">
-      <button class="primary" data-action="new">${icon("plus")}新任务</button>
-      ${S.nodes.size ? "" : `<button data-admin="enroll">${icon("key")}纳管新机器</button>`}
-    </div>
-  </div>`;
+  const m = S.nodes.get(S.machine);
+  $("#main").innerHTML = `<div class="empty" data-machine="${esc(S.machine)}"><div class="empty-inner">
+    <h2>${m ? esc(m.name) : "今天要做什么？"}</h2>
+    <p>${m ? `${m.presence === "online" ? "在线" : "离线，任务会排队"}${machineAgents(m) ? ` · ${esc(machineAgents(m))}` : ""}` : "直接写下任务，或从左侧打开一个对话。按 N 随时新建。"}</p>
+    ${quickComposer(QUICK_PLACEHOLDER)}
+  </div></div>`;
+  mountQuick();
+  if (matchMedia("(max-width: 760px)").matches) $("#quick-form textarea").blur();
 }
 
 let streamData = { turns: [], events: [], transcript: null };
@@ -526,6 +524,9 @@ function renderConvoHead() {
     <button class="icon-btn back-btn" data-action="close" title="返回对话列表" aria-label="返回">${icon("back")}</button>
     <div class="titles"><h1 title="${esc(s.title)}">${esc(s.title || "(无标题)")}</h1>
       <div class="sub">${statePill(s)}&nbsp; ${esc(sub.join(" · "))}</div></div>
+    <div class="actions">
+      <button data-action="new-here" title="在同一台机器和目录新建任务">${icon("plus")}新建</button>
+    </div>
     ${c.managed ? `<div class="actions">
       ${c.interrupt ? `<button data-action="interrupt" title="中断当前回合，会话保留">${icon("pause")}中断</button>` : ""}
       ${c.resume ? `<button data-action="resume" title="在原会话上继续">${icon("play")}恢复</button>` : ""}
@@ -693,7 +694,9 @@ function renderStream() {
       if (!byTurn.has(t)) byTurn.set(t, []);
       byTurn.get(t).push({ ...e.body, at: e.at });
     }
-    html = turns.map((t) => {
+    const ended = ["failed", "stopped", "lost"].includes(s.state);
+    html = turns.map((t, ti) => {
+      const last = ti === turns.length - 1;
       const msgs = (byTurn.get(t.id) || []).filter((m) => m.role !== "user");
       const lastText = [...msgs].reverse().find((m) => m.role === "assistant")?.text?.trim();
       const items = [];
@@ -703,10 +706,13 @@ function renderStream() {
       if (t.ended_at && t.summary && t.summary.trim() !== lastText) items.push({ role: "assistant", text: t.summary, at: t.ended_at });
       const outcome = t.outcome === "success" ? "" : t.outcome === "interrupted" ? "已中断" : t.outcome ? "出错" : "";
       const running = !t.ended_at && ["running", "starting", "awaiting_approval", "awaiting_input"].includes(s.state);
+      // A turn the node refused or that died never ends on its own: say why.
+      const failedHere = last && ended && !t.ended_at;
       return `${turns.length > 1 ? `<div class="turn-sep">第 ${t.index} 回合${outcome ? ` · ${outcome}` : ""}</div>` : ""}
         ${exchanges(items, s.agent_kind)}
         ${running ? `<div class="working"><span class="sd running"></span>${s.state === "awaiting_approval" ? "等待审批" : s.state === "awaiting_input" ? "等待输入" : "正在执行…"}</div>` : ""}
-        ${!t.started_at ? `<div class="working"><span class="sd"></span>等待节点认领</div>` : ""}`;
+        ${failedHere ? `<div class="failed-note" role="status"><b>${esc(STATE_LABEL[s.state] || s.state)}</b>${s.summary ? `<span>${esc(s.summary)}</span>` : ""}</div>`
+          : !t.started_at ? `<div class="working"><span class="sd"></span>等待节点认领</div>` : ""}`;
     }).join("") || `<p class="notice">任务已派发，等待节点认领。</p>`;
   }
   // Content only appends, so what the reader opened is kept by position.
@@ -845,7 +851,7 @@ function renderRail() {
 
 // ---------------------------------------------------------------- new task
 function openNewTask(multi = false) {
-  if (S.machine && !multi && S.nodes.get(S.machine)) return openMachineTask(S.nodes.get(S.machine));
+  if (!multi) return openQuick();
   S.view = "new";
   S.selected = null;
   const agents = new Set(["claude_code", "codex", ...agentKinds()]);
@@ -916,90 +922,301 @@ function openNewTask(multi = false) {
   });
 }
 
-// openMachineTask starts a session on one chosen machine (V0.6). The
-// working directory is a project already checked out there, a directory an
-// earlier session on that machine used, or a path typed in; the last two are
-// registered as a project on submit. Only agents detected on the machine
-// are offered.
+// ---------------------------------------------------------------- quick task
+// A new task is one sentence in a composer (V0.6, after Codex): machine,
+// working directory and agent are chips under the text that default to the
+// last choice, so most tasks are "type, Enter". Rare options live behind
+// 更多; batch dispatch to many machines stays one click away. In the text,
+// @machine and #project pick those chips directly.
 const normPath = (p) => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 const baseName = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "project";
 
-function openMachineTask(n) {
+const Q = { node: "", dir: "", agent: "", autonomy: "", goal: "", ttl: "", autoNode: true };
+try { Object.assign(Q, JSON.parse(localStorage.getItem("fleet.quick") || "{}")); } catch { /* ignore */ }
+const saveQuick = () => localStorage.setItem("fleet.quick", JSON.stringify({ node: Q.node, dir: Q.dir, agent: Q.agent, autonomy: Q.autonomy, autoNode: false }));
+
+const activeMachines = () => liveMachines().filter((n) => n.admin_state === "active");
+// Directories offered on a machine: projects checked out there, then
+// directories earlier sessions on it used.
+function dirsOn(nodeId) {
+  const projects = [];
+  for (const p of S.projects.values()) for (const l of p.locations || []) if (l.node_id === nodeId) projects.push({ value: "p:" + p.id, label: p.name, path: l.path });
+  const known = new Set(projects.map((d) => normPath(d.path)));
+  const used = new Map();
+  for (const s of [...S.sessions.values()].sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at))) {
+    if (s.node_id !== nodeId || !s.workdir || known.has(normPath(s.workdir)) || used.has(normPath(s.workdir))) continue;
+    used.set(normPath(s.workdir), { value: "d:" + s.workdir, label: baseName(s.workdir), path: s.workdir });
+  }
+  return { projects, used: [...used.values()].slice(0, 12) };
+}
+
+// settleQuick makes the remembered choice valid for what exists now.
+function settleQuick() {
+  const machines = activeMachines();
+  if (S.machine && machines.some((n) => n.id === S.machine)) { Q.node = S.machine; Q.autoNode = false; }
+  // Until someone picks a machine, follow the first online one (machines
+  // connect a moment after the page loads).
+  if (Q.autoNode || !machines.some((n) => n.id === Q.node)) {
+    const pick = (machines.find((n) => n.presence === "online") || machines[0])?.id || "";
+    if (pick !== Q.node) { Q.node = pick; Q.dir = ""; }
+    Q.autoNode = true;
+  }
+  const node = S.nodes.get(Q.node);
+  const { projects, used } = dirsOn(Q.node);
+  const all = [...projects, ...used];
+  if (Q.dir.startsWith("p:") && !projects.some((d) => d.value === Q.dir)) Q.dir = "";
+  if (Q.dir.startsWith("d:") && !Q.dir.slice(2).trim()) Q.dir = "";
+  if (!Q.dir && all.length) Q.dir = all[0].value;
+  const agents = (node?.agents || []).map((a) => a.kind);
+  if (!agents.includes(Q.agent)) Q.agent = agents[0] || "";
+}
+
+const dirLabel = () => {
+  if (Q.dir.startsWith("p:")) return S.projects.get(Q.dir.slice(2))?.name || "项目";
+  if (Q.dir.startsWith("d:")) return baseName(Q.dir.slice(2));
+  return "选择目录";
+};
+
+function renderQuickChips() {
+  const row = $("#quick-chips");
+  if (!row) return;
+  settleQuick();
+  const n = S.nodes.get(Q.node);
+  row.innerHTML = n ? `
+    <button type="button" class="qchip" data-chip="node" title="机器"><span class="sd ${n.presence === "online" ? "completed" : ""}"></span>${esc(n.name)}${icon("chevron")}</button>
+    <button type="button" class="qchip ${Q.dir ? "" : "warn"}" data-chip="dir" title="${esc(Q.dir.slice(2) && Q.dir.startsWith("d:") ? Q.dir.slice(2) : "工作目录")}">${icon("folder")}${esc(dirLabel())}${icon("chevron")}</button>
+    <button type="button" class="qchip ${Q.agent ? "" : "warn"}" data-chip="agent" title="智能体">${esc(Q.agent ? agentName(Q.agent) : "无可用智能体")}${icon("chevron")}</button>
+    <button type="button" class="qchip quiet-chip" data-chip="more" aria-expanded="${!$("#quick-more")?.hidden}">更多</button>`
+    : `<span class="muted">还没有可用的机器：先在右侧「纳管新机器」接入一台</span>`;
+  const send = $("#quick-send");
+  if (send) send.disabled = !n || !Q.agent || !Q.dir;
+  const hint = $("#quick-hint");
+  if (hint && n) hint.textContent = n.presence === "online" ? "" : "这台机器离线，任务会排队，上线后开始";
+}
+
+function quickComposer(placeholder) {
+  return `<form class="composer quick" id="quick-form" autocomplete="off">
+    <textarea name="instruction" rows="3" placeholder="${esc(placeholder)}"></textarea>
+    <div class="qrow"><div class="qchips" id="quick-chips"></div>
+      <button class="primary send" id="quick-send" type="submit" title="发送（Enter）" aria-label="发送">${icon("send")}</button></div>
+    <div class="qmore" id="quick-more" hidden>
+      <label class="field">自治档位<select name="autonomy"><option value="">继承（会话 › 目标组 › 项目 › 默认）</option>
+        <option value="full_auto" ${Q.autonomy === "full_auto" ? "selected" : ""}>全自动直跑</option><option value="gated" ${Q.autonomy === "gated" ? "selected" : ""}>关键节点暂停审批</option></select></label>
+      <label class="field">目标组<select name="goal"><option value="">不归入目标组</option>${[...S.goals.values()].map((g) =>
+        `<option value="${g.id}">${esc(g.name)}</option>`).join("")}</select></label>
+      <label class="field">离线排队有效期（小时，留空一直等待）<input name="ttl" type="number" min="1" step="1"></label>
+      <div class="field"><span>&nbsp;</span><a href="#" data-action="multi-task">改为多台机器批量派发</a></div>
+    </div>
+    <div class="popover hidden" id="chip-pop"></div>
+    <div class="popover hidden" id="mention-pop"></div>
+    <p class="error" id="quick-msg"></p><p class="qhint" id="quick-hint"></p>
+  </form>`;
+}
+
+const QUICK_PLACEHOLDER = "要做什么？Enter 发送，Shift+Enter 换行；输入 @机器 或 #项目 直接指定";
+
+// openQuick shows the composer in the main area; prefill pins machine,
+// directory and agent (e.g. from the conversation being read).
+function openQuick(prefill) {
+  if (prefill) Object.assign(Q, prefill);
   S.view = "new";
   S.selected = null;
-  const known = [];
-  for (const p of S.projects.values()) for (const l of p.locations || []) if (l.node_id === n.id) known.push([p, l.path]);
-  const knownPaths = new Set(known.map(([, path]) => normPath(path)));
-  const seen = new Map();
-  for (const s of [...S.sessions.values()].sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at))) {
-    if (s.node_id !== n.id || !s.workdir || knownPaths.has(normPath(s.workdir)) || seen.has(normPath(s.workdir))) continue;
-    seen.set(normPath(s.workdir), s.workdir);
-  }
-  const agents = (n.agents || []).map((a) => a.kind);
-  const blocked = n.admin_state !== "active" ? "这台机器已隔离，不接收新会话。" : !agents.length ? "这台机器上没有检测到可用的智能体（需要先在机器上安装并登录 Claude Code 或 Codex）。" : "";
-  $("#main").innerHTML = `<div class="newtask"><form class="newtask-inner" id="machine-form">
-    <h2>新会话</h2>
-    <p class="lede"><span class="sd ${n.presence === "online" ? "completed" : ""}" style="display:inline-block;vertical-align:1px"></span>
-      ${esc(n.name)} · ${n.presence === "online" ? "在线，立即开始" : "离线，上线后自动开始"}
-      · <a href="#" data-action="multi-task">改为多台机器派发</a></p>
-    <div class="composer"><textarea name="instruction" required placeholder="要在这台机器上做什么？"></textarea></div>
-    <div class="opts">
-      <label class="field">工作目录<select name="dir" required>
-        ${known.map(([p, path]) => `<option value="p:${esc(p.id)}" ${S.filter.project === p.id ? "selected" : ""}>${esc(p.name)} — ${esc(path)}</option>`).join("")}
-        ${seen.size ? `<optgroup label="这台机器上用过的目录（选中后登记为项目）">${[...seen.values()].map((d) => `<option value="d:${esc(d)}">${esc(d)}</option>`).join("")}</optgroup>` : ""}
-        <option value="new" ${known.length || seen.size ? "" : "selected"}>输入新目录…</option></select></label>
-      <label class="field">智能体<select name="agent" ${agents.length ? "" : "disabled"}>${agents.map((a) =>
-        `<option value="${esc(a)}" ${S.filter.agent === a ? "selected" : ""}>${esc(agentName(a))}</option>`).join("") || `<option>未检测到</option>`}</select></label>
-    </div>
-    <div class="opts" id="newdir" ${known.length || seen.size ? "hidden" : ""}>
-      <label class="field">目录（这台机器上的绝对路径）<input name="path" placeholder="${n.os === "windows" ? "C:\\src\\app" : "/home/me/src/app"}" spellcheck="false"></label>
-      <label class="field">项目名称（可选，默认取目录名）<input name="pname"></label>
-    </div>
-    <div class="opts">
-      <label class="field">自治档位<select name="autonomy"><option value="">继承（会话 › 目标组 › 项目 › 默认）</option>
-        <option value="full_auto">全自动直跑</option><option value="gated">关键节点暂停审批</option></select></label>
-      <label class="field">目标组<select name="goal"><option value="">不归入目标组</option>${[...S.goals.values()].map((g) =>
-        `<option value="${g.id}" ${S.filter.goal === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></label>
-    </div>
-    <div class="form-foot"><p id="dispatch-msg" class="error">${esc(blocked)}</p>
-      <button type="button" class="quiet" data-action="close">取消</button>
-      <button class="primary" id="dispatch-submit" ${blocked ? "disabled" : ""}>开始</button></div>
-  </form></div>`;
+  const from = prefill?.from;
+  $("#main").innerHTML = `<div class="newtask"><div class="newtask-inner">
+    <h2>新任务</h2>
+    <p class="lede">${from ? `与「${esc(from)}」在同一台机器和目录。` : "写一句话就能开始；机器、目录和智能体沿用上次的选择。"}</p>
+    ${quickComposer(QUICK_PLACEHOLDER)}
+  </div></div>`;
+  mountQuick();
   render();
-  const form = $("#machine-form");
-  form.querySelector("textarea").focus();
-  form.elements.dir.addEventListener("change", () => { $("#newdir").hidden = form.elements.dir.value !== "new"; });
-  form.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    if (S.emergency?.engaged) { $("#dispatch-msg").textContent = "急停已启用，解除后才能派发。"; return; }
-    const f = new FormData(form);
-    const msg = $("#dispatch-msg");
-    msg.textContent = "";
-    $("#dispatch-submit").disabled = true;
-    try {
-      let projectId = "";
-      const dir = f.get("dir");
-      if (dir.startsWith("p:")) projectId = dir.slice(2);
-      else {
-        const path = (dir === "new" ? f.get("path") : dir.slice(2)).trim();
-        if (!path) throw new Error("请填写这台机器上的目录");
-        const existing = [...S.projects.values()].find((p) => (p.locations || []).some((l) => l.node_id === n.id && normPath(l.path) === normPath(path)));
-        projectId = existing?.id || (await api("POST", "/v1/api/projects", {
-          name: (dir === "new" && f.get("pname").trim()) || baseName(path), locations: [{ node_id: n.id, path }],
-        }, { "Idempotency-Key": uuid() })).id;
+}
+
+function mountQuick() {
+  const form = $("#quick-form");
+  renderQuickChips();
+  const ta = form.elements.instruction;
+  ta.focus();
+  form.addEventListener("submit", (ev) => { ev.preventDefault(); submitQuick(); });
+  ta.addEventListener("keydown", (ev) => {
+    const pop = $("#mention-pop");
+    if (!pop.classList.contains("hidden")) {
+      const opts = [...pop.querySelectorAll(".mopt")];
+      let i = opts.findIndex((o) => o.classList.contains("on"));
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        opts[i]?.classList.remove("on");
+        i = (i + (ev.key === "ArrowDown" ? 1 : opts.length - 1)) % opts.length;
+        opts[i]?.classList.add("on");
+        return;
       }
-      const r = await api("POST", "/v1/api/dispatches", {
-        instruction: f.get("instruction"), autonomy: f.get("autonomy") || undefined, goal_group_id: f.get("goal") || undefined,
-        target: { agent_kind: f.get("agent"), project_id: projectId, node_ids: [n.id] },
-      }, { "Idempotency-Key": uuid() });
-      if (!r.sessions.length) throw new Error(r.skipped?.[0]?.reason ? `这台机器不能执行：${r.skipped[0].reason}` : "没有创建会话");
-      toast(n.presence === "online" ? "会话已开始" : "已排队，机器上线后开始");
-      openSession(r.sessions[0].id);
-    } catch (e) {
-      msg.textContent = e.message;
-      $("#dispatch-submit").disabled = false;
+      if ((ev.key === "Enter" || ev.key === "Tab") && !ev.isComposing && opts[i]) { ev.preventDefault(); opts[i].click(); return; }
+      if (ev.key === "Escape") { ev.preventDefault(); pop.classList.add("hidden"); return; }
+    }
+    // Enter sends; Shift+Enter is a new line; never while an IME is composing.
+    if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); submitQuick(); }
+  });
+  ta.addEventListener("input", () => { mentionSuggest(ta); });
+}
+
+// ---- @machine / #project
+function mentionToken(ta) {
+  const before = ta.value.slice(0, ta.selectionStart);
+  const m = before.match(/(?:^|\s)([@#＃])([^\s@#＃]*)$/);
+  return m ? { kind: m[1] === "@" ? "node" : "project", q: m[2].toLowerCase(), start: before.length - m[2].length - 1 } : null;
+}
+
+function mentionSuggest(ta) {
+  const pop = $("#mention-pop");
+  const tok = mentionToken(ta);
+  if (!tok) { pop.classList.add("hidden"); return; }
+  let opts = [];
+  if (tok.kind === "node") {
+    opts = activeMachines().filter((n) => n.name.toLowerCase().includes(tok.q))
+      .map((n) => ({ key: "n:" + n.id, label: n.name, sub: [n.presence === "online" ? "在线" : "离线", machineAgents(n)].filter(Boolean).join(" · "), dot: n.presence === "online" ? "completed" : "" }));
+  } else {
+    for (const p of S.projects.values()) {
+      if (!p.name.toLowerCase().includes(tok.q)) continue;
+      const locs = (p.locations || []).filter((l) => S.nodes.get(l.node_id)?.admin_state === "active");
+      if (locs.length) opts.push({ key: "p:" + p.id, label: p.name, sub: locs.map((l) => nodeName(l.node_id)).join("、") });
+    }
+  }
+  if (!opts.length) { pop.classList.add("hidden"); return; }
+  pop.innerHTML = `<div class="ptitle">${tok.kind === "node" ? "选择机器" : "选择项目"}</div>` + opts.slice(0, 8).map((o, i) =>
+    `<button type="button" class="mopt ${i === 0 ? "on" : ""}" data-mention="${esc(o.key)}">${o.dot !== undefined ? `<span class="sd ${o.dot}"></span>` : icon("folder")}<span class="mn">${esc(o.label)}</span><span></span><span class="msub">${esc(o.sub)}</span></button>`).join("");
+  pop.classList.remove("hidden");
+}
+
+// applyMention sets the chip and removes the typed token from the text.
+function applyMention(key) {
+  const ta = $("#quick-form").elements.instruction;
+  const tok = mentionToken(ta);
+  if (tok) {
+    const end = ta.selectionStart;
+    ta.value = ta.value.slice(0, tok.start) + ta.value.slice(end).replace(/^\s/, "");
+    ta.selectionStart = ta.selectionEnd = tok.start;
+  }
+  pickChoice(key);
+  $("#mention-pop").classList.add("hidden");
+  ta.focus();
+}
+
+function pickChoice(key) {
+  const [kind, id] = [key.slice(0, 1), key.slice(2)];
+  if (kind === "n") { if (Q.node !== id) { Q.node = id; Q.dir = ""; } Q.autoNode = false; }
+  if (kind === "p") {
+    const p = S.projects.get(id);
+    const loc = (p?.locations || []).find((l) => l.node_id === Q.node) || (p?.locations || []).find((l) => S.nodes.get(l.node_id)?.admin_state === "active");
+    if (loc) { Q.node = loc.node_id; Q.dir = "p:" + id; Q.autoNode = false; }
+  }
+  if (kind === "d") Q.dir = key;
+  if (kind === "a") Q.agent = id;
+  renderQuickChips();
+}
+
+// Typed @name / #name that exactly match are applied on send as well, and
+// removed from the instruction.
+function takeMentions(text) {
+  return text.replace(/(^|\s)([@#＃])([^\s@#＃]+)/g, (all, pre, sign, name) => {
+    const lower = name.toLowerCase();
+    if (sign === "@") {
+      const n = activeMachines().find((x) => x.name.toLowerCase() === lower);
+      if (n) { pickChoice("n:" + n.id); return pre; }
+    } else {
+      const p = [...S.projects.values()].find((x) => x.name.toLowerCase() === lower);
+      if (p) { pickChoice("p:" + p.id); return pre; }
+    }
+    return all;
+  }).replace(/\s{2,}/g, " ").trim();
+}
+
+// ---- chip menus
+function openChip(kind, anchor) {
+  const pop = $("#chip-pop");
+  if (kind === "more") {
+    const more = $("#quick-more");
+    more.hidden = !more.hidden;
+    anchor.setAttribute("aria-expanded", String(!more.hidden));
+    return;
+  }
+  if (!pop.classList.contains("hidden") && pop.dataset.kind === kind) { pop.classList.add("hidden"); return; }
+  const opt = (key, on, lead, label, sub) => `<button type="button" class="mopt ${on ? "on" : ""}" data-choice="${esc(key)}">${lead}<span class="mn">${esc(label)}</span>${on ? icon("check") : "<span></span>"}${sub ? `<span class="msub">${esc(sub)}</span>` : ""}</button>`;
+  let html = "";
+  if (kind === "node") {
+    html = activeMachines().map((n) => opt("n:" + n.id, n.id === Q.node, `<span class="sd ${n.presence === "online" ? "completed" : ""}"></span>`, n.name,
+      [n.presence === "online" ? "在线" : "离线", machineAgents(n)].filter(Boolean).join(" · "))).join("");
+  } else if (kind === "dir") {
+    const { projects, used } = dirsOn(Q.node);
+    const node = S.nodes.get(Q.node);
+    html = (projects.length ? `<div class="ptitle">项目</div>` + projects.map((d) => opt(d.value, d.value === Q.dir, icon("folder"), d.label, d.path)).join("") : "")
+      + (used.length ? `<div class="ptitle">这台机器上用过的目录</div>` + used.map((d) => opt(d.value, d.value === Q.dir, icon("folder"), d.label, d.path)).join("") : "")
+      + `<div class="ptitle">其他目录（发送时登记为项目）</div><input id="dir-input" placeholder="${node?.os === "windows" ? "C:\\src\\app" : "/home/me/src/app"}" spellcheck="false">`;
+  } else if (kind === "agent") {
+    const agents = S.nodes.get(Q.node)?.agents || [];
+    html = agents.map((a) => opt("a:" + a.kind, a.kind === Q.agent, "<span></span>", agentName(a.kind), a.version)).join("")
+      || `<div class="list-empty">这台机器上没有检测到智能体</div>`;
+  }
+  pop.innerHTML = html;
+  pop.dataset.kind = kind;
+  pop.style.left = `${anchor.offsetLeft}px`;
+  pop.classList.remove("hidden");
+  $("#dir-input")?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.isComposing && ev.target.value.trim()) {
+      ev.preventDefault();
+      pickChoice("d:" + ev.target.value.trim());
+      pop.classList.add("hidden");
+      $("#quick-form").elements.instruction.focus();
     }
   });
+}
+
+async function submitQuick() {
+  const form = $("#quick-form");
+  const msg = $("#quick-msg");
+  if (!form || form.dataset.busy) return;
+  msg.textContent = "";
+  const instruction = takeMentions(form.elements.instruction.value);
+  settleQuick();
+  const n = S.nodes.get(Q.node);
+  if (!instruction) { msg.textContent = "写下要做的事"; return; }
+  if (S.emergency?.engaged) { msg.textContent = "急停已启用，解除后才能派发。"; return; }
+  if (!n) { msg.textContent = "没有可用的机器"; return; }
+  if (!Q.agent) { msg.textContent = "这台机器上没有检测到智能体，需要先在机器上安装并登录 Claude Code 或 Codex"; return; }
+  if (!Q.dir) { msg.textContent = "选择工作目录（点目录标签，可直接输入路径）"; return; }
+  form.dataset.busy = "1";
+  $("#quick-send").disabled = true;
+  try {
+    let projectId = "";
+    if (Q.dir.startsWith("p:")) projectId = Q.dir.slice(2);
+    else {
+      const path = Q.dir.slice(2).trim();
+      const existing = [...S.projects.values()].find((p) => (p.locations || []).some((l) => l.node_id === n.id && normPath(l.path) === normPath(path)));
+      projectId = existing?.id || (await api("POST", "/v1/api/projects", { name: baseName(path), locations: [{ node_id: n.id, path }] }, { "Idempotency-Key": uuid() })).id;
+      Q.dir = "p:" + projectId;
+    }
+    const f = new FormData(form);
+    Q.autonomy = f.get("autonomy") || "";
+    const r = await api("POST", "/v1/api/dispatches", {
+      instruction, autonomy: Q.autonomy || undefined, goal_group_id: f.get("goal") || undefined,
+      ttl_sec: f.get("ttl") ? Number(f.get("ttl")) * 3600 : undefined,
+      target: { agent_kind: Q.agent, project_id: projectId, node_ids: [n.id] },
+    }, { "Idempotency-Key": uuid() });
+    if (!r.sessions.length) throw new Error(r.skipped?.[0]?.reason ? `这台机器不能执行：${r.skipped[0].reason}` : "没有创建会话");
+    saveQuick();
+    toast(n.presence === "online" ? "任务已开始" : "已排队，机器上线后开始");
+    openSession(r.sessions[0].id);
+  } catch (e) {
+    msg.textContent = e.message;
+  } finally {
+    delete form.dataset.busy;
+    renderQuickChips();
+  }
+}
+
+// sameDirPrefill starts a task where an existing conversation ran.
+function sameDirPrefill(s) {
+  const p = s.project_id && S.projects.get(s.project_id);
+  const onNode = p && (p.locations || []).some((l) => l.node_id === s.node_id);
+  return { node: s.node_id, dir: onNode ? "p:" + p.id : s.workdir ? "d:" + s.workdir : "", agent: s.agent_kind, autoNode: false, from: s.title || "" };
 }
 
 function renderPreview(p) {
@@ -1161,9 +1378,14 @@ async function nodeAdmin(id, to) {
 // ---------------------------------------------------------------- events
 document.addEventListener("click", (ev) => {
   if (!ev.target.closest("#machine-pop, #machine-btn")) closeMachinePicker();
-  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick]");
+  if (!ev.target.closest("#chip-pop, [data-chip]")) $("#chip-pop")?.classList.add("hidden");
+  if (!ev.target.closest("#mention-pop, #quick-form textarea")) $("#mention-pop")?.classList.add("hidden");
+  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention]");
   if (!t) return;
   if (t.dataset.pick !== undefined) return setMachine(t.dataset.pick);
+  if (t.dataset.chip) { ev.preventDefault(); return openChip(t.dataset.chip, t); }
+  if (t.dataset.choice) { pickChoice(t.dataset.choice); $("#chip-pop").classList.add("hidden"); return $("#quick-form textarea")?.focus(); }
+  if (t.dataset.mention) return applyMention(t.dataset.mention);
   if (t.dataset.status) { S.filter.status = t.dataset.status; return render(); }
   if (t.dataset.session) return openSession(t.dataset.session);
   if (t.dataset.tab) return openAdmin(t.dataset.tab);
@@ -1172,7 +1394,8 @@ document.addEventListener("click", (ev) => {
     case "clear-filter":
       Object.assign(S.filter, { origin: "", node: "", agent: "", project: "", goal: "", mgrp: "" });
       return render();
-    case "new": return openNewTask();
+    case "new": return openQuick();
+    case "new-here": { const s = S.sessions.get(S.selected); return s && openQuick(sameDirPrefill(s)); }
     case "multi-task": ev.preventDefault(); return openNewTask(true);
     case "close": return closeSession();
     case "interrupt": case "stop": case "resume": return sessionAction(t.dataset.action);
@@ -1210,15 +1433,23 @@ document.addEventListener("input", (ev) => {
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
     if (ev.target.id === "followup") { ev.preventDefault(); sendFollowUp(); }
-    else if (ev.target.closest("#dispatch-form, #machine-form")) { ev.preventDefault(); ev.target.closest("form").requestSubmit(); }
+    else if (ev.target.closest("#dispatch-form")) { ev.preventDefault(); ev.target.closest("form").requestSubmit(); }
   }
   if (ev.key === "k" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("#search").focus(); }
+  // N anywhere outside a text field starts a new task.
+  if ((ev.key === "n" || ev.key === "N") && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.target.closest("input, textarea, select, [contenteditable]")
+      && !document.querySelector("dialog[open]")) {
+    ev.preventDefault();
+    if ($("#quick-form")) $("#quick-form textarea").focus(); else openQuick();
+    return;
+  }
+  if (ev.key === "Escape" && !$("#chip-pop")?.classList.contains("hidden") && $("#chip-pop")) { $("#chip-pop").classList.add("hidden"); return; }
   if (ev.key === "Escape" && !$("#machine-pop").classList.contains("hidden")) { closeMachinePicker(); $("#machine-btn").focus(); return; }
   if (ev.key === "Enter" && ev.target.id === "machine-q") { ev.preventDefault(); $("#machine-opts .mopt")?.click(); return; }
   if (ev.key === "Escape" && !document.querySelector("dialog[open]") && S.view !== "empty" && !ev.target.closest("input,textarea")) closeSession();
 });
 $("#btn-new").innerHTML = `${icon("plus")}新任务`;
-$("#btn-new").onclick = () => openNewTask();
+$("#btn-new").onclick = () => openQuick();
 $("#machine-btn").onclick = () => $("#machine-pop").classList.contains("hidden") ? openMachinePicker() : closeMachinePicker();
 $("#search").parentElement.querySelector(".search-icon").innerHTML = icon("search");
 $("#btn-rail").innerHTML = icon("sidebar");
