@@ -79,13 +79,18 @@ func TestDenialsInSummary(t *testing.T) {
 }
 
 func TestTurnArgs(t *testing.T) {
-	first := TurnArgs(adapters.TurnSpec{Autonomy: proto.AutonomyFullAuto}, "u1", true)
-	if !contains(first, "--session-id") || !contains(first, "auto") {
+	first := TurnArgs(adapters.TurnSpec{Autonomy: proto.AutonomyFullAuto}, "u1", true, "")
+	if !contains(first, "--session-id") || !contains(first, "auto") || !contains(first, "none") {
 		t.Fatalf("first turn args: %v", first)
 	}
-	next := TurnArgs(adapters.TurnSpec{Autonomy: proto.AutonomyGated, Options: map[string]string{"allowed_tools": "Read,Grep"}}, "u1", false)
+	next := TurnArgs(adapters.TurnSpec{Autonomy: proto.AutonomyGated, Options: map[string]string{"allowed_tools": "Read,Grep"}}, "u1", false, "")
 	if !contains(next, "--resume") || !contains(next, "none") || !contains(next, "Read,Grep") {
 		t.Fatalf("follow-up args: %v", next)
+	}
+	bridged := TurnArgs(adapters.TurnSpec{Autonomy: proto.AutonomyGated}, "u1", false, `{"mcpServers":{}}`)
+	if !contains(bridged, "--permission-prompt-tool") || !contains(bridged, PromptTool) || !contains(bridged, "host") ||
+		contains(bridged, "none") || !contains(bridged, `{"mcpServers":{}}`) {
+		t.Fatalf("gated args with approval bridge: %v", bridged)
 	}
 }
 

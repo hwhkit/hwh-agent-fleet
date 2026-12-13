@@ -1,0 +1,15 @@
+# Caddy in front of fleet-hub: automatic HTTPS (Let's Encrypt), HTTP/2,
+# and WebSocket pass-through for both the node gateway and the GUI stream.
+#   sudo cp Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
+fleet.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080 {
+		# Node and GUI WebSockets are long-lived; never cut them on reload.
+		stream_close_delay 5m
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
+}

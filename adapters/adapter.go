@@ -43,6 +43,9 @@ type TurnSpec struct {
 	NativeSessionID string            // empty on the first turn
 	Env             []string          // extra env vars, already filtered by env_allow
 	Options         map[string]string // per-agent options from node policy
+	// ApprovalAddr is a local ipc address the adapter may listen on for
+	// permission questions from helper processes (V0.4 approval bridge).
+	ApprovalAddr string
 }
 
 // TurnResult is returned when a turn ends.

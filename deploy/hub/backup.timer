@@ -1,0 +1,13 @@
+# Nightly hot backup (pair with backup.service). Keeps the hub running.
+#   sudo cp backup.timer backup.service /etc/systemd/system/
+#   sudo systemctl enable --now backup.timer
+[Unit]
+Description=Nightly agent-fleet hub backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+Unit=backup.service
+
+[Install]
+WantedBy=timers.target

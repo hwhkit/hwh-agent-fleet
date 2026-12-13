@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -65,23 +66,27 @@ func (*Adapter) Detect(ctx context.Context) (*proto.AgentInstall, error) {
 
 // TurnArgs builds the CLI arguments for one turn. nativeID is always set: on
 // the first turn it is pre-assigned with --session-id so resume works even if
-// the process dies before printing its init line.
-func TurnArgs(spec adapters.TurnSpec, nativeID string, firstTurn bool) []string {
+// the process dies before printing its init line. A non-empty mcpConfig
+// routes gated permission prompts to the agent-fleet approval bridge;
+// otherwise nothing may prompt (review U-13).
+func TurnArgs(spec adapters.TurnSpec, nativeID string, firstTurn bool, mcpConfig string) []string {
 	args := []string{"-p", "--output-format", "stream-json", "--verbose"}
 	if firstTurn {
 		args = append(args, "--session-id", nativeID)
 	} else {
 		args = append(args, "--resume", nativeID)
 	}
-	// Headless turns must never block on a prompt nobody will answer, so
-	// both modes pass --permission-prompts none (review U-13).
 	switch spec.Autonomy {
 	case proto.AutonomyFullAuto:
 		args = append(args, "--permission-mode", opt(spec, "full_auto_mode", "auto"))
 	default:
 		args = append(args, "--permission-mode", opt(spec, "gated_mode", "manual"))
 	}
-	args = append(args, "--permission-prompts", "none")
+	if mcpConfig != "" {
+		args = append(args, "--mcp-config", mcpConfig, "--permission-prompts", "host", "--permission-prompt-tool", PromptTool)
+	} else {
+		args = append(args, "--permission-prompts", "none")
+	}
 	if tools := opt(spec, "allowed_tools", ""); tools != "" {
 		args = append(args, "--allowedTools", tools)
 	}
@@ -95,22 +100,91 @@ func opt(spec adapters.TurnSpec, k, def string) string {
 	return def
 }
 
+// approvalsEnabled: gated turns use two-phase approvals unless the node sets
+// agent_options.claude_code.approvals = "none" or the runner gave no address.
+func approvalsEnabled(spec adapters.TurnSpec) bool {
+	return spec.Autonomy == proto.AutonomyGated && spec.ApprovalAddr != "" && opt(spec, "approvals", "bridge") != "none"
+}
+
+// approvalWindow is the hot window before a pending approval suspends the
+// turn (agent_options.claude_code.approval_window, Go duration; default 5m).
+func approvalWindow(spec adapters.TurnSpec) time.Duration {
+	if d, err := time.ParseDuration(opt(spec, "approval_window", "")); err == nil && d > 0 {
+		return d
+	}
+	return 5 * time.Minute
+}
+
 func (*Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapters.EventSink, ctl <-chan adapters.Control) (adapters.TurnResult, error) {
 	path, err := exec.LookPath("claude")
 	if err != nil {
 		return adapters.TurnResult{}, fmt.Errorf("claude not found on PATH")
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	gate := adapters.NewGate(ctx, sink, spec.TurnID, approvalWindow(spec), ctl)
+
+	var br *bridge
+	mcp := ""
+	if approvalsEnabled(spec) {
+		exe, err := os.Executable()
+		if err != nil {
+			return adapters.TurnResult{}, err
+		}
+		if br, err = startBridge(spec.ApprovalAddr, gate); err != nil {
+			return adapters.TurnResult{}, fmt.Errorf("approval bridge: %w", err)
+		}
+		defer br.close(spec.ApprovalAddr)
+		mcp = MCPConfig(exe, spec.ApprovalAddr)
+	}
+
 	first := spec.NativeSessionID == ""
 	native := spec.NativeSessionID
 	if first {
 		native = uuid.NewString()
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, path, TurnArgs(spec, native, first)...)
+	prompt := spec.Prompt
+	var total *proto.Usage
+	for {
+		res, err := runProcess(ctx, path, spec, TurnArgs(spec, native, first, mcp), prompt, sink, gate, br)
+		if err != nil {
+			return res, err
+		}
+		total = addUsage(total, res.Usage)
+		res.Usage = total
+		if res.NativeSessionID != "" {
+			native = res.NativeSessionID
+		}
+		var sus *suspendedAsk
+		if br != nil {
+			sus = br.takeSuspended()
+		}
+		if sus == nil || res.Outcome == proto.OutcomeInterrupted {
+			return res, nil
+		}
+		// Phase two: no claude process while the operator decides.
+		v := gate.Await(ctx, sus.id)
+		if v.Interrupted {
+			res.Outcome, res.Summary = proto.OutcomeInterrupted, "interrupted while awaiting approval"
+			return res, nil
+		}
+		if v.Decision == proto.DecisionApprove {
+			br.preapprove(sus.key)
+		}
+		prompt = adapters.ResumePrompt(v, sus.tool, sus.summary)
+		first = false
+		_ = sink.Emit(proto.EvtSessionMessage, proto.SessionMessageBody{TurnID: spec.TurnID, Role: proto.RoleSystem,
+			Tool: "approval", Text: "已收到审批结果（" + string(v.Decision) + "），正在用原生会话续跑。"})
+	}
+}
+
+// runProcess runs one claude invocation to completion.
+func runProcess(ctx context.Context, path string, spec adapters.TurnSpec, args []string, prompt string,
+	sink adapters.EventSink, gate *adapters.Gate, br *bridge) (adapters.TurnResult, error) {
+	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = spec.Workdir
 	cmd.Env = append(os.Environ(), spec.Env...)
-	cmd.Stdin = strings.NewReader(spec.Prompt)
+	cmd.Stdin = strings.NewReader(prompt)
 	proc.Prepare(cmd, true)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -121,37 +195,28 @@ func (*Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapte
 	if err := cmd.Start(); err != nil {
 		return adapters.TurnResult{}, err
 	}
-
-	interrupted := make(chan struct{})
-	go func() {
-		for {
-			select {
-			case c, ok := <-ctl:
-				if !ok {
-					return
-				}
-				if c.Interrupt {
-					close(interrupted)
-					_ = proc.KillTree(cmd)
-					return
-				}
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
+	kill := func() { _ = proc.KillTree(cmd) }
+	gate.OnInterrupt(kill)
+	defer gate.OnInterrupt(nil)
+	if br != nil {
+		br.setOnSuspend(kill)
+		defer br.setOnSuspend(nil)
+	}
 
 	p := newParser(spec.TurnID, sink)
-	p.native = native
+	p.native = args[slicesIndex(args, "--session-id", "--resume")+1]
 	_ = p.consume(stdout)
 	waitErr := cmd.Wait()
 
 	res := p.result()
 	select {
-	case <-interrupted:
+	case <-gate.Interrupted():
 		res.Outcome, res.Summary = proto.OutcomeInterrupted, "interrupted by operator"
 		return res, nil
 	default:
+	}
+	if br != nil && br.suspendedPending() {
+		return res, nil // killed on purpose; the caller resumes after the decision
 	}
 	if !p.gotResult {
 		msg := strings.TrimSpace(stderr.String())
@@ -161,6 +226,32 @@ func (*Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapte
 		res.Outcome, res.Summary = proto.OutcomeError, "claude exited without a result: "+msg
 	}
 	return res, nil
+}
+
+// slicesIndex returns the index of the first of keys present in args.
+func slicesIndex(args []string, keys ...string) int {
+	for i, a := range args {
+		for _, k := range keys {
+			if a == k {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func addUsage(total, u *proto.Usage) *proto.Usage {
+	if u == nil {
+		return total
+	}
+	if total == nil {
+		c := *u
+		return &c
+	}
+	total.InputTokens += u.InputTokens
+	total.OutputTokens += u.OutputTokens
+	total.CostUSD += u.CostUSD
+	return total
 }
 
 // ---------------------------------------------------------------------------

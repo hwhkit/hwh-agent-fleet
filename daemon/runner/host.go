@@ -173,7 +173,8 @@ func (h *host) runTurn(t turnReq) {
 	h.mu.Unlock()
 
 	spec := adapters.TurnSpec{SessionID: h.spec.SessionID, TurnID: t.id, Workdir: h.spec.Workdir, Prompt: t.text,
-		Autonomy: h.spec.Autonomy, NativeSessionID: native, Env: h.spec.Env, Options: h.spec.AgentOptions}
+		Autonomy: h.spec.Autonomy, NativeSessionID: native, Env: h.spec.Env, Options: h.spec.AgentOptions,
+		ApprovalAddr: h.sock + "-apv"}
 	res, err := h.adapter.RunTurn(context.Background(), spec, &sink{h: h, turnID: t.id}, ctl)
 	if err != nil {
 		res.Outcome, res.Summary = proto.OutcomeError, err.Error()

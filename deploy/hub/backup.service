@@ -1,0 +1,7 @@
+[Unit]
+Description=agent-fleet hub backup
+
+[Service]
+Type=oneshot
+User=fleet
+ExecStart=/bin/sh -c '/usr/local/bin/fleet-hub backup -db /var/lib/fleet-hub/fleet-hub.db /var/lib/fleet-hub/backup-$(date +%%F).db && find /var/lib/fleet-hub -name "backup-*.db" -mtime +14 -delete'

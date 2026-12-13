@@ -4,6 +4,7 @@
 //	"sleep"   – work for up to 5s (interruptible)
 //	"fail"    – end the turn with an error
 //	"approve" – in gated mode, request an approval and wait for the decision
+//	            (suspends after AGENT_FLEET_FAKE_APPROVAL_WINDOW, if set)
 package fake
 
 import (
@@ -65,29 +66,28 @@ func (Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapter
 	_ = sink.Emit(proto.EvtPlanUpdate, proto.PlanUpdateBody{Items: []proto.PlanItem{
 		{Text: "read prompt", Status: proto.PlanDone}, {Text: "respond", Status: proto.PlanInProgress}}})
 
+	gate := adapters.NewGate(ctx, sink, spec.TurnID, approvalWindow(), ctl)
 	if strings.Contains(spec.Prompt, "approve") && spec.Autonomy == proto.AutonomyGated {
-		id := proto.NewID(proto.PrefixApproval)
-		_ = sink.Emit(proto.EvtApprovalRequested, proto.ApprovalRequestedBody{ApprovalID: id, TurnID: spec.TurnID,
-			Tool: "Bash", Summary: "run `make deploy`"})
-		select {
-		case c := <-ctl:
-			if c.Interrupt {
-				res.Outcome, res.Summary = proto.OutcomeInterrupted, "interrupted while awaiting approval"
-				return res, nil
+		v := gate.Ask(ctx, "Bash", "run `make deploy`", "")
+		if v.Suspended { // two-phase: no agent "process" while waiting
+			v = gate.Await(ctx, v.ApprovalID)
+			if !v.Interrupted {
+				_ = sink.Emit(proto.EvtSessionMessage, proto.SessionMessageBody{TurnID: spec.TurnID, Role: proto.RoleSystem,
+					Text: "resumed after suspended approval"})
 			}
-			_ = sink.Emit(proto.EvtSessionMessage, proto.SessionMessageBody{TurnID: spec.TurnID, Role: proto.RoleTool,
-				Tool: "Bash", Text: "approval " + string(c.Decision)})
-		case <-ctx.Done():
-			return res, ctx.Err()
 		}
+		if v.Interrupted {
+			res.Outcome, res.Summary = proto.OutcomeInterrupted, "interrupted while awaiting approval"
+			return res, nil
+		}
+		_ = sink.Emit(proto.EvtSessionMessage, proto.SessionMessageBody{TurnID: spec.TurnID, Role: proto.RoleTool,
+			Tool: "Bash", Text: "approval " + string(v.Decision) + noteSuffix(v.Note)})
 	}
 	if strings.Contains(spec.Prompt, "sleep") {
 		select {
-		case c := <-ctl:
-			if c.Interrupt {
-				res.Outcome, res.Summary = proto.OutcomeInterrupted, "interrupted"
-				return res, nil
-			}
+		case <-gate.Interrupted():
+			res.Outcome, res.Summary = proto.OutcomeInterrupted, "interrupted"
+			return res, nil
 		case <-time.After(5 * time.Second):
 		case <-ctx.Done():
 			return res, ctx.Err()
@@ -101,4 +101,18 @@ func (Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapter
 	_ = sink.Emit(proto.EvtSessionMessage, proto.SessionMessageBody{TurnID: spec.TurnID, Role: proto.RoleAssistant, Text: reply})
 	res.Outcome, res.Summary = proto.OutcomeSuccess, reply
 	return res, nil
+}
+
+// approvalWindow is the hot window; AGENT_FLEET_FAKE_APPROVAL_WINDOW lets
+// tests exercise suspension. Default: wait forever.
+func approvalWindow() time.Duration {
+	d, _ := time.ParseDuration(os.Getenv("AGENT_FLEET_FAKE_APPROVAL_WINDOW"))
+	return d
+}
+
+func noteSuffix(n string) string {
+	if n == "" {
+		return ""
+	}
+	return " (note: " + n + ")"
 }

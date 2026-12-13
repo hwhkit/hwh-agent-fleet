@@ -1,0 +1,37 @@
+# systemd unit for the hub on a VPS. Install:
+#   sudo useradd --system --home /var/lib/fleet-hub --create-home fleet
+#   sudo install -m 0755 fleet-hub /usr/local/bin/
+#   sudo install -m 0644 fleet-hub.service /etc/systemd/system/
+#   sudo systemctl edit fleet-hub   # set FLEET_ADMIN_TOKEN and the public URL
+#   sudo systemctl enable --now fleet-hub
+[Unit]
+Description=agent-fleet hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=fleet
+Group=fleet
+WorkingDirectory=/var/lib/fleet-hub
+# Override in a drop-in (systemctl edit) rather than editing this file.
+Environment=FLEET_PUBLIC_URL=https://fleet.example.com
+EnvironmentFile=-/etc/fleet-hub.env
+# Listen on loopback only: Caddy terminates TLS in front of it.
+ExecStart=/usr/local/bin/fleet-hub -listen 127.0.0.1:8080 -public-url ${FLEET_PUBLIC_URL} -db /var/lib/fleet-hub/fleet-hub.db -retain-days 90
+Restart=always
+RestartSec=3
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fleet-hub
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

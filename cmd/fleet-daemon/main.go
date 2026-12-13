@@ -3,6 +3,8 @@
 //	fleet-daemon enroll --hub URL --token T   one-time enrollment
 //	fleet-daemon run [--observe]              connect to hub and serve
 //	fleet-daemon runner --dir D --sock S      per-session host (spawned detached by run)
+//	fleet-daemon install [--observe] [--print] per-user service started at login
+//	fleet-daemon uninstall                    remove that service
 //	fleet-daemon doctor                       print paths and detected agents
 package main
 
@@ -10,17 +12,20 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"time"
 
 	"agentfleet/adapters"
-	_ "agentfleet/adapters/claude"
+	"agentfleet/adapters/claude"
 	_ "agentfleet/adapters/codex"
 	_ "agentfleet/adapters/fake"
 	"agentfleet/daemon"
 	"agentfleet/daemon/runner"
+	"agentfleet/daemon/service"
 )
 
 var version = "dev"
@@ -32,12 +37,26 @@ func main() {
 	switch os.Args[1] {
 	case "runner":
 		os.Exit(runner.Main(os.Args[2:]))
+	case "approval-mcp": // spawned by Claude Code as its permission prompt tool
+		fs := flag.NewFlagSet("approval-mcp", flag.ExitOnError)
+		addr := fs.String("addr", "", "runner approval bridge address")
+		_ = fs.Parse(os.Args[2:])
+		if err := claude.ServeApprovalMCP(os.Stdin, os.Stdout, *addr); err != nil {
+			fatal(err)
+		}
 	case "enroll":
 		enroll(os.Args[2:])
 	case "run":
 		run()
 	case "doctor":
 		doctor()
+	case "install":
+		install(os.Args[2:])
+	case "uninstall":
+		if err := service.Uninstall(); err != nil {
+			fatal(err)
+		}
+		fmt.Println("fleet-daemon service removed (running sessions keep going until they finish)")
 	case "version":
 		fmt.Println(version)
 	default:
@@ -46,7 +65,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: fleet-daemon enroll --hub URL --token TOKEN | run | doctor | version")
+	fmt.Fprintln(os.Stderr, "usage: fleet-daemon enroll --hub URL --token TOKEN | run [--observe] [--log FILE] | install [--observe] [--print] | uninstall | doctor | version")
 	os.Exit(2)
 }
 
@@ -78,8 +97,18 @@ func enroll(args []string) {
 func run() {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	observe := fs.Bool("observe", false, "report agent sessions started outside agent-fleet (read-only)")
+	logPath := fs.String("log", "", "append logs to this file instead of stderr")
 	_ = fs.Parse(os.Args[2:])
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	var w io.Writer = os.Stderr
+	if *logPath != "" {
+		f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			fatal(err)
+		}
+		defer f.Close()
+		w = f
+	}
+	log := slog.New(slog.NewTextHandler(w, nil))
 	d, err := daemon.New(daemon.Options{Paths: paths(), Version: version, Log: log, Observe: *observe})
 	if err != nil {
 		fatal(err)
@@ -113,6 +142,52 @@ func doctor() {
 				fmt.Printf("      %-18s %d local session(s) visible to --observe\n", "", len(list))
 			}
 		}
+	}
+}
+
+// install registers `fleet-daemon run` as a per-user service started at login.
+func install(args []string) {
+	fs := flag.NewFlagSet("install", flag.ExitOnError)
+	observe := fs.Bool("observe", false, "enable passive observation in the service")
+	printOnly := fs.Bool("print", false, "print the service definition instead of installing it")
+	_ = fs.Parse(args)
+	p := paths()
+	if _, err := daemon.LoadConfig(p); err != nil && !*printOnly {
+		fatal(fmt.Errorf("enroll first (fleet-daemon enroll --hub URL --token TOKEN): %w", err))
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		fatal(err)
+	}
+	if exe, err = filepath.Abs(exe); err != nil {
+		fatal(err)
+	}
+	logFile := filepath.Join(p.Data, "daemon.log")
+	spec := service.Spec{Exe: exe, Args: []string{"run", "--log", logFile}, LogFile: logFile}
+	if *observe {
+		spec.Args = append(spec.Args, "--observe")
+	}
+	if h := os.Getenv("AGENT_FLEET_HOME"); h != "" {
+		spec.Env = append(spec.Env, "AGENT_FLEET_HOME="+h)
+	}
+	if *printOnly {
+		path, content, err := service.Render(service.CurrentOS, spec)
+		if err != nil {
+			fatal(err)
+		}
+		if path != "" {
+			fmt.Println("# " + path)
+		}
+		fmt.Print(content)
+		return
+	}
+	where, err := service.Install(spec)
+	if err != nil {
+		fatal(err)
+	}
+	fmt.Printf("installed and started: %s\nlogs: %s\n", where, logFile)
+	if service.CurrentOS == "linux" {
+		fmt.Println("tip: run `loginctl enable-linger $USER` so the daemon also runs while you are logged out")
 	}
 }
 
