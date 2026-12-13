@@ -187,7 +187,9 @@ git push origin release/v0.1 v0.1.1
 | `feat/v0.1` | 工作分支 | `released` | V0.1 | V0.1 开发线：`v0.1.0-dev` → `v0.1.0-test` |
 | `release/v0.1` | 版本分支 | `maintained` | V0.1 | 正式版 `v0.1.0`；只收补丁 |
 | `feat/v0.2` | 工作分支 | `released` | V0.2 | 基于 `v0.1.0`：`v0.2.0-dev` → `v0.2.0-test` |
-| `release/v0.2` | 版本分支 | `active` | V0.2 | 正式版 `v0.2.0`；只收补丁 |
+| `release/v0.2` | 版本分支 | `maintained` | V0.2 | 正式版 `v0.2.0`；只收补丁 |
+| `feat/v0.3` | 工作分支 | `released` | V0.3 | 基于 `v0.2.0`：`v0.3.0-dev` → `v0.3.0-test` |
+| `release/v0.3` | 版本分支 | `active` | V0.3 | 正式版 `v0.3.0`；只收补丁 |
 
 ---
 

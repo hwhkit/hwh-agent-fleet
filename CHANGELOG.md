@@ -2,6 +2,18 @@
 
 版本按 `vX.Y.0-dev` → `vX.Y.0-test` → `vX.Y.0` 三段发版，规则见 [docs/README.md §二](docs/README.md)。
 
+## v0.3.0 — 异构 Agent 与可观测
+
+### 新增
+- **Codex 适配器**：`codex exec --json`，指令走 stdin，后续回合用 `resume <thread_id>` 续接；`full_auto` 映射为 `--full-auto`，`gated` 映射为只读沙箱。解析消息、命令、文件改动、待办清单与用量。（本机未安装 Codex，尚未做真机验证。）
+- **被动观测**：节点开启 `observe`（`daemon.json`、`fleet-daemon run --observe` 或 Hub 下发 `node.configure`）后，只读扫描本机已有的 Claude Code 会话，在控制台「来源 → 本机观测」中列出。观测会话挂到路径匹配的项目下，找不到时自动按目录名建一个发现项目；它们是只读的，不能追加指令。
+- **Git 摘要**：每个回合结束后，runner 用只读 git 命令采集分支、HEAD、改动文件、增删行数和 ahead/behind；卡片和详情抽屉都会显示。
+- `fleet-daemon doctor` 显示可被观测的本机会话数。
+
+### 变更
+- 数据库新增 `sessions.git_summary` 列，旧库启动时自动 `ALTER TABLE` 补齐（只增不改）。
+- 节点握手能力新增 `evt.session_discovered`。
+
 ## v0.2.0 — 百台批量与安全治理
 
 ### 新增
