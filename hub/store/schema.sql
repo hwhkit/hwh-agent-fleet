@@ -192,4 +192,4 @@ CREATE TABLE IF NOT EXISTS hub_settings (
 CREATE INDEX IF NOT EXISTS events_by_at ON events(at);
 CREATE INDEX IF NOT EXISTS sessions_by_dispatch ON sessions(dispatch_id);
 CREATE INDEX IF NOT EXISTS sessions_by_updated  ON sessions(updated_at);
-CREATE INDEX IF NOT EXISTS api_tokens_by_expiry ON api_tokens(expires_at) WHERE expires_at IS NOT NULL;
+-- Indexes on columns added by migration live in store.go (postMigrate).

@@ -87,6 +87,12 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"api_tokens", "expires_at", "TEXT"}, // V0.5
 }
 
+// postMigrate runs after addedColumns: DDL that references an added
+// column cannot live in schema.sql, which runs first on old databases.
+var postMigrate = []string{
+	`CREATE INDEX IF NOT EXISTS api_tokens_by_expiry ON api_tokens(expires_at) WHERE expires_at IS NOT NULL`, // V0.6
+}
+
 func migrate(ctx context.Context, db *sql.DB) error {
 	for _, c := range addedColumns {
 		var n int
@@ -97,6 +103,11 @@ func migrate(ctx context.Context, db *sql.DB) error {
 			if _, err := db.ExecContext(ctx, `ALTER TABLE `+c.table+` ADD COLUMN `+c.column+` `+c.ddl); err != nil {
 				return fmt.Errorf("add %s.%s: %w", c.table, c.column, err)
 			}
+		}
+	}
+	for _, q := range postMigrate {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("post-migrate: %w", err)
 		}
 	}
 	return nil

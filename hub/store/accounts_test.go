@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/pbkdf2"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"path/filepath"
@@ -117,4 +118,25 @@ func TestLegacyHashUpgrade(t *testing.T) {
 	if _, err := scramLogin(st, "old", "wrong"); !errors.Is(err, ErrBadLogin) {
 		t.Fatalf("wrong password after upgrade: %v", err)
 	}
+}
+
+// A V0.4 database has api_tokens without expires_at; opening it with this
+// version must add the column before anything indexes it.
+func TestOpenV04Database(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "hub.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE api_tokens (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+		token_sha256 TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used_at TEXT, revoked INTEGER NOT NULL DEFAULT 0)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	st, err := OpenSQLite(ctx, path)
+	if err != nil {
+		t.Fatalf("open V0.4 database: %v", err)
+	}
+	st.Close()
 }
