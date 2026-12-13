@@ -54,6 +54,7 @@ func main() {
 	flag.IntVar(&cfg.EnrollPerMinute, "enroll-rate", 10, "max enroll attempts per source IP per minute")
 	adminToken := flag.String("admin-token", os.Getenv("FLEET_ADMIN_TOKEN"), "operator API token to register (env FLEET_ADMIN_TOKEN)")
 	noGUI := flag.Bool("no-gui", false, "do not serve the web console")
+	guiDir := flag.String("gui-dir", "", "serve the web console from this directory instead of the embedded copy (development)")
 	tlsListen := flag.String("tls-listen", "", "also serve HTTPS on this address, e.g. :443")
 	tlsCert := flag.String("tls-cert", "", "TLS certificate (PEM); empty with -tls-listen = self-signed")
 	tlsKey := flag.String("tls-key", "", "TLS private key (PEM)")
@@ -106,7 +107,9 @@ func main() {
 		}
 		log.Warn("generated operator token (shown once; store it now)", "token", tok)
 	}
-	if !*noGUI {
+	if *guiDir != "" && !*noGUI {
+		cfg.GUI = os.DirFS(*guiDir)
+	} else if !*noGUI {
 		cfg.GUI = gui.FS()
 	}
 

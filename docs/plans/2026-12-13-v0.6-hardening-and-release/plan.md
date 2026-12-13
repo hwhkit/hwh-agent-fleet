@@ -64,6 +64,10 @@ V0.5 的登录请求体是 `{username, password}`，虽然走 HTTPS，但密码�
 | `.github/workflows/release.yml` | 推送 `v*` Tag：`make check`、`make dist`，以 CHANGELOG 对应章节为说明创建 GitHub Release；带后缀的 Tag 标为预发布 |
 | `deploy/install.sh` / `deploy/install.ps1` | 一行命令下载最新正式版，SHA256 校验后安装，无需管理员权限 |
 
+## 控制台重新设计
+
+按用户反馈重做 Web 控制台：左侧对话列表、顶部筛选（状态分段控件 + 下拉，去掉计数）、中间对话内容、右侧功能列表与详情，参照桌面端 Agent 应用，遵循 Apple 设计规范（系统字体与字距、材质、浅色/深色、减少动态效果等辅助功能偏好）。详见 `gui/README.md`。
+
 ## 验收
 
 - [x] `gofmt -l .`、`go vet ./...`、`go test ./...` 全绿（含新增 SCRAM、迁移、在线状态重置、分批清理、对话分页测试与 e2e 登录重放场景）

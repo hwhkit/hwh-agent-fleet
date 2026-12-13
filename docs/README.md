@@ -195,6 +195,7 @@ git push origin release/v0.1 v0.1.1
 | `feat/v0.5` | 工作分支 | `released` | V0.5 | 基于 `v0.4.0`：`v0.5.0-dev` → `v0.5.0-test` |
 | `release/v0.5` | 版本分支 | `active` | V0.5 | 正式版 `v0.5.0`；当前最新版本 |
 | `chore/v0.6-cleanup-release` | 工作分支 | `active` | V0.6 | 基于 `v0.5.0`：冗余清理、SCRAM 登录、网络与资源整改、Makefile 与 GitHub Release |
+| `feat/v0.6-console-redesign` | 工作分支 | `active` | V0.6 | 基于 `chore/v0.6-cleanup-release`：控制台三栏重新设计（Apple 设计规范） |
 
 ---
 

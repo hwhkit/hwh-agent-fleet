@@ -3,46 +3,56 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>agent-fleet 控制塔</title>
+<meta name="color-scheme" content="light dark">
+<title>agent-fleet</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div id="login" class="login hidden">
   <form id="login-form" class="login-card">
+    <div class="login-mark" aria-hidden="true"></div>
     <h1>agent-fleet</h1>
-    <p class="muted">使用操作员账号登录。</p>
-    <input id="login-user" type="text" placeholder="账号" autocomplete="username" autocapitalize="off">
+    <p class="muted">登录控制台</p>
+    <input id="login-user" type="text" placeholder="账号" autocomplete="username" autocapitalize="off" spellcheck="false">
     <input id="login-pass" type="password" placeholder="密码" autocomplete="current-password">
-    <details class="muted" id="login-token-box"><summary>改用操作员令牌</summary>
+    <button class="primary" type="submit">登录</button>
+    <p id="login-error" class="error" role="alert"></p>
+    <details id="login-token-box"><summary>改用操作员令牌</summary>
       <input id="login-token" type="password" placeholder="operator token" autocomplete="off">
     </details>
-    <button class="primary" type="submit">进入控制塔</button>
-    <p id="login-error" class="error"></p>
   </form>
 </div>
 
 <div id="app" class="app hidden">
-  <header class="topbar">
-    <div class="brand">agent-fleet <span class="muted">控制塔</span></div>
-    <div id="counts" class="counts"></div>
-    <div class="spacer"></div>
-    <span id="conn" class="conn" title="同步状态"></span>
-    <button id="btn-estop" class="estop" title="停止全部进行中的会话并暂停派发">急停</button>
-    <button id="btn-admin">节点与配置</button>
-    <button id="btn-dispatch" class="primary">派发任务</button>
-    <button id="btn-logout" title="退出登录">退出</button>
+  <header class="toolbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>agent-fleet</div>
+    <nav id="filters" class="filters" aria-label="筛选"></nav>
+    <div class="toolbar-end">
+      <span id="conn" class="conn" role="status"></span>
+      <button id="btn-rail" class="icon-btn" title="显示/隐藏右侧栏" aria-label="显示或隐藏右侧栏"></button>
+    </div>
   </header>
   <div id="estop-bar" class="estop-bar hidden" role="alert"></div>
 
-  <aside class="sidebar" id="sidebar"></aside>
+  <aside class="sidebar" aria-label="对话">
+    <div class="sidebar-top">
+      <button id="btn-new" class="new-task"></button>
+      <label class="search"><span class="search-icon" aria-hidden="true"></span>
+        <input id="search" type="search" placeholder="搜索对话" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <div id="list" class="list" role="list"></div>
+    <div class="sidebar-foot">
+      <span id="who" class="who"></span>
+      <button id="btn-logout" class="quiet">退出</button>
+    </div>
+  </aside>
 
-  <main class="board" id="board"></main>
+  <main id="main" class="main"></main>
 
-  <section id="drawer" class="drawer hidden" aria-label="会话详情"></section>
+  <aside id="rail" class="rail" aria-label="功能与详情"></aside>
 </div>
 
-<dialog id="dlg-dispatch" class="dialog"></dialog>
-<dialog id="dlg-admin" class="dialog wide"></dialog>
+<dialog id="dlg-admin" class="sheet"></dialog>
 
 <script type="module" src="app.js"></script>
 </body>
