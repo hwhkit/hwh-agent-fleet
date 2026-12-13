@@ -14,7 +14,7 @@ import (
 
 const sessionCols = `id, node_id, project_id, agent_kind, goal_group_id, dispatch_id, origin, title, state,
 	state_version, autonomy, native_session_id, workdir, worktree, last_turn_outcome, summary, unread, usage,
-	created_at, updated_at, git_summary`
+	created_at, updated_at, git_summary, archived`
 
 func scanSession(r scanner) (proto.Session, error) {
 	var s proto.Session
@@ -22,7 +22,7 @@ func scanSession(r scanner) (proto.Session, error) {
 	var created, updated string
 	err := r.Scan(&s.ID, &s.NodeID, &s.ProjectID, &s.AgentKind, &goal, &dsp, &s.Origin, &s.Title, &s.State,
 		&s.StateVersion, &s.Autonomy, &native, &s.Workdir, &wt, &s.LastTurnOutcome, &s.Summary, &s.Unread, &usage,
-		&created, &updated, &git)
+		&created, &updated, &git, &s.Archived)
 	if err != nil {
 		return s, err
 	}
@@ -52,10 +52,10 @@ func (t *txn) session(id string) (proto.Session, error) {
 }
 
 func (t *txn) insertSession(s proto.Session) error {
-	_, err := t.exec(`INSERT INTO sessions(`+sessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := t.exec(`INSERT INTO sessions(`+sessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.ID, s.NodeID, s.ProjectID, s.AgentKind, nullStr(s.GoalGroupID), nullStr(s.DispatchID), s.Origin, s.Title,
 		s.State, s.StateVersion, s.Autonomy, nullStr(s.NativeSessionID), s.Workdir, nil, s.LastTurnOutcome,
-		s.Summary, s.Unread, nil, s.CreatedAt.Format(time.RFC3339Nano), s.UpdatedAt.Format(time.RFC3339Nano), nil)
+		s.Summary, s.Unread, nil, s.CreatedAt.Format(time.RFC3339Nano), s.UpdatedAt.Format(time.RFC3339Nano), nil, s.Archived)
 	if err != nil {
 		return err
 	}
@@ -70,6 +70,9 @@ func (t *txn) saveSession(s *proto.Session) error {
 // saveSessionAt is saveSession with an explicit updated_at: observed sessions
 // keep the native session's last activity, not the time it was synced.
 func (t *txn) saveSessionAt(s *proto.Session, at time.Time) error {
+	if at.After(s.UpdatedAt) {
+		s.Archived = false // new activity brings an archived session back
+	}
 	s.UpdatedAt = at.UTC()
 	var wt, usage, git any
 	if s.GitSummary != nil {
@@ -82,9 +85,9 @@ func (t *txn) saveSessionAt(s *proto.Session, at time.Time) error {
 		usage = mustJSON(s.Usage)
 	}
 	_, err := t.exec(`UPDATE sessions SET state = ?, state_version = ?, native_session_id = ?, workdir = ?, worktree = ?,
-		last_turn_outcome = ?, summary = ?, unread = ?, usage = ?, title = ?, updated_at = ?, git_summary = ? WHERE id = ?`,
+		last_turn_outcome = ?, summary = ?, unread = ?, usage = ?, title = ?, updated_at = ?, git_summary = ?, archived = ? WHERE id = ?`,
 		s.State, s.StateVersion, nullStr(s.NativeSessionID), s.Workdir, wt, s.LastTurnOutcome, s.Summary, s.Unread,
-		usage, s.Title, s.UpdatedAt.Format(time.RFC3339Nano), git, s.ID)
+		usage, s.Title, s.UpdatedAt.Format(time.RFC3339Nano), git, s.Archived, s.ID)
 	if err != nil {
 		return err
 	}
@@ -298,6 +301,131 @@ func (s *SQLite) RetryDispatch(ctx context.Context, id string, nodeIDs []string,
 		return t.audit(actor, "dispatch.retry", proto.EntityDispatch, d.ID, map[string]any{"sessions": len(resp.Sessions)})
 	})
 	return resp, err
+}
+
+// ArchiveSessions hides (or restores) sessions in bulk (V0.7). Running
+// managed sessions are skipped: archiving must never hide live work.
+func (s *SQLite) ArchiveSessions(ctx context.Context, ids []string, archived bool) (proto.ArchiveSessionsResponse, error) {
+	resp := proto.ArchiveSessionsResponse{Changed: []string{}}
+	if len(ids) > 2000 {
+		return resp, badRequest("at most 2000 sessions per request")
+	}
+	err := s.tx(ctx, func(t *txn) error {
+		for _, id := range ids {
+			sess, err := t.session(id)
+			if err != nil {
+				resp.Skipped = append(resp.Skipped, id)
+				continue
+			}
+			live := sess.Origin == proto.OriginManaged && !proto.SessionMachine.IsTerminal(sess.State) &&
+				sess.State != proto.SessionIdle && sess.State != proto.SessionFailed && sess.State != proto.SessionLost
+			if archived && live {
+				resp.Skipped = append(resp.Skipped, id)
+				continue
+			}
+			if sess.Archived == archived {
+				continue
+			}
+			sess.Archived = archived
+			if err := t.saveSessionAt(&sess, sess.UpdatedAt); err != nil {
+				return err
+			}
+			resp.Changed = append(resp.Changed, id)
+		}
+		return nil
+	})
+	return resp, err
+}
+
+// Search finds sessions whose title, input, replies or observed
+// conversation contain q (V0.7). Plain LIKE matching, newest first, one
+// hit per session.
+func (s *SQLite) Search(ctx context.Context, q string, limit int) ([]proto.SearchHit, error) {
+	q = strings.TrimSpace(q)
+	out := []proto.SearchHit{}
+	if len([]rune(q)) < 2 {
+		return out, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	pat := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(q) + "%"
+	seen := map[string]bool{}
+	n := limit * 4 // rows scanned per source; several rows may share a session
+	sources := []struct {
+		where, sql string
+		args       []any
+	}{
+		{"title", `SELECT id, title || ' ' || summary FROM sessions WHERE title LIKE ? ESCAPE '\' OR summary LIKE ? ESCAPE '\'
+			ORDER BY updated_at DESC LIMIT ?`, []any{pat, pat, n}},
+		{"input", `SELECT t.session_id, t.input FROM turns t JOIN sessions s ON s.id = t.session_id WHERE t.input LIKE ? ESCAPE '\'
+			ORDER BY s.updated_at DESC LIMIT ?`, []any{pat, n}},
+		{"reply", `SELECT e.session_id, e.body FROM events e JOIN sessions s ON s.id = e.session_id
+			WHERE e.kind = 'session.message' AND e.body LIKE ? ESCAPE '\' ORDER BY s.updated_at DESC LIMIT ?`, []any{pat, n}},
+		{"transcript", `SELECT m.session_id, m.text FROM observed_messages m JOIN sessions s ON s.id = m.session_id
+			WHERE m.text LIKE ? ESCAPE '\' ORDER BY s.updated_at DESC LIMIT ?`, []any{pat, n}},
+	}
+	for _, src := range sources {
+		if len(out) >= limit {
+			break
+		}
+		rows, err := s.db.QueryContext(ctx, src.sql, src.args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, text string
+			if err := rows.Scan(&id, &text); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if seen[id] || len(out) >= limit {
+				continue
+			}
+			if src.where == "reply" {
+				var b proto.SessionMessageBody
+				if json.Unmarshal([]byte(text), &b) == nil {
+					text = b.Text
+				}
+				if !strings.Contains(strings.ToLower(text), strings.ToLower(q)) {
+					continue // matched JSON keys or escapes, not the reply itself
+				}
+			}
+			seen[id] = true
+			out = append(out, proto.SearchHit{SessionID: id, Where: src.where, Snippet: snippet(text, q)})
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// snippet cuts about 40 characters either side of the first match.
+func snippet(text, q string) string {
+	r := []rune(strings.Join(strings.Fields(text), " "))
+	lower := []rune(strings.ToLower(string(r)))
+	needle := []rune(strings.ToLower(q))
+	at := -1
+	for i := 0; i+len(needle) <= len(lower); i++ {
+		if string(lower[i:i+len(needle)]) == string(needle) {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		at = 0
+	}
+	from, to := max(0, at-40), min(len(r), at+len(needle)+40)
+	out := string(r[from:to])
+	if from > 0 {
+		out = "…" + out
+	}
+	if to < len(r) {
+		out += "…"
+	}
+	return out
 }
 
 // UpdateSession files a session under a goal or renames it (V0.7). Neither

@@ -156,6 +156,9 @@ type Session struct {
 	GitSummary *GitSummaryBody `json:"git_summary,omitempty"`
 	CreatedAt  time.Time       `json:"created_at"`
 	UpdatedAt  time.Time       `json:"updated_at"`
+	// Archived sessions are hidden from the console's lists (V0.7); new
+	// activity on the session clears it.
+	Archived bool `json:"archived,omitempty"`
 }
 
 // Attention is derived, never stored.

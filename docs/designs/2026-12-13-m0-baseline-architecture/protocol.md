@@ -195,6 +195,8 @@ sequenceDiagram
 | POST | `/v1/api/dispatches/{id}/retry` | V0.7：`{node_ids?}` 用原指令在指定节点重跑；不填时重跑每台节点上最新一次为 `failed` / `lost` 的；新会话加入同一个派发（保留历史）；没有可重跑的返回 `409` |
 | GET/POST | `/v1/api/emergency-stop` | 急停开关 `{engaged, reason?}`：启用时立即停止所有活跃托管会话，并让派发与追加指令返回 `403 forbidden`（`details.reason = emergency_stop`），直到解除。状态以 `entity = setting`、`entity_id = emergency_stop` 进入变更流，并包含在快照的 `emergency` 字段中 |
 | POST | `/v1/api/sessions/{id}/messages` | 追加指令；已有排队或执行中的回合时返回 `409 conflict`（`details.reason = turn_in_flight`） |
+| POST | `/v1/api/sessions/archive` | V0.7：`{session_ids, archived}` 批量归档 / 取消归档（单次最多 2000 个）；仍在运行的托管会话不会被归档，在 `skipped` 中返回；会话有新动态时自动取消归档；会话实体新增可选字段 `archived` |
+| GET | `/v1/api/search?q=&limit=` | V0.7：在标题与摘要、用户指令、助手回复、观测对话中查找（至少 2 个字符，`%` `_` 按字面匹配），每个会话一条 `{session_id, where, snippet}`，按最近活动排序 |
 | PATCH | `/v1/api/sessions/{id}` | V0.7：`{title?, goal_group_id?}` 改标题（仅托管会话，观测会话的标题来自原会话）、归入或移出目标（`""` 移出）；不算活动，`updated_at` 不变 |
 | PATCH | `/v1/api/goal-groups/{id}` | V0.7：`{name?, description?, default_autonomy?, archived?}` 编辑或归档目标 |
 | POST | `/v1/api/sessions/{id}/interrupt` `/stop` `/resume` `/read` | 控制（`/adopt` 在 M2）。对 `pending` 会话执行 stop 由 Hub 直接取消，不会下发到节点 |

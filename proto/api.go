@@ -288,6 +288,26 @@ type UpdateSessionRequest struct {
 	GoalGroupID *string `json:"goal_group_id,omitempty"`
 }
 
+// ArchiveSessionsRequest is POST /v1/api/sessions/archive (V0.7). Only
+// sessions that are not running can be archived; others are reported back.
+type ArchiveSessionsRequest struct {
+	SessionIDs []string `json:"session_ids"`
+	Archived   bool     `json:"archived"`
+}
+
+type ArchiveSessionsResponse struct {
+	Changed []string `json:"changed"`
+	Skipped []string `json:"skipped,omitempty"` // still running, or unknown
+}
+
+// SearchHit is one result of GET /v1/api/search?q= (V0.7): the session and
+// where the text matched, with a short excerpt around the match.
+type SearchHit struct {
+	SessionID string `json:"session_id"`
+	Where     string `json:"where"` // title | input | reply | transcript
+	Snippet   string `json:"snippet"`
+}
+
 // UpdateGoalGroupRequest is PATCH /v1/api/goal-groups/{id} (V0.7).
 type UpdateGoalGroupRequest struct {
 	Name            *string   `json:"name,omitempty"`

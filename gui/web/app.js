@@ -40,6 +40,8 @@ const ICONS = {
   batch: "M4 7h16M4 12h16M4 17h10",
   chevron: "M7 10l5 5 5-5",
   edit: "M4 20h4L19 9l-4-4L4 16zM14 6l4 4",
+  archive: "M4 5h16v4H4zM5 9v10h14V9M10 13h4",
+  keyboard: "M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M7 14h10",
   bell: "M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0",
   tools: "M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17v3h3l5.3-5.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.8-.8-.8-2.8z",
   check: "M5 12.5l4.5 4.5L19 7",
@@ -51,7 +53,7 @@ const STATE_LABEL = {
   pending: "排队中", starting: "启动中", running: "运行中", awaiting_approval: "待审批", awaiting_input: "待输入",
   idle: "已完成", failed: "失败", lost: "已中断", stopping: "停止中", stopped: "已停止",
 };
-const STATUS_TABS = [["all", "全部"], ["attention", "需要处理"], ["running", "进行中"], ["completed", "已完成"]];
+const STATUS_TABS = [["all", "全部"], ["attention", "需要处理"], ["running", "进行中"], ["completed", "已完成"], ["archived", "已归档"]];
 const AGENT_LABEL = { claude_code: "Claude Code", codex: "Codex", zcode: "Zcode", deepseek_harness: "DeepSeek Harness", pty: "PTY", fake: "Fake（测试）" };
 const attention = (st) =>
   st === "awaiting_approval" || st === "awaiting_input" ? "waiting"
@@ -264,6 +266,8 @@ function matches(s) {
   if (f.status === "attention" && !["waiting", "error"].includes(attention(s.state))) return false;
   if (f.status === "running" && attention(s.state) !== "running") return false;
   if (f.status === "completed" && attention(s.state) !== "completed") return false;
+  // Archived sessions only show under their own tab.
+  if ((f.status === "archived") !== !!s.archived) return false;
   if (f.goal && s.goal_group_id !== f.goal) return false;
   if (f.mgrp && !(S.mgroups.get(f.mgrp)?.node_ids || []).includes(s.node_id)) return false;
   if (S.machine && s.node_id !== S.machine) return false;
@@ -373,7 +377,7 @@ function renderMachineOptions(q) {
 
 // A session needs the operator when it waits for an approval or input, or
 // when it failed or was lost and nobody has looked at it yet.
-const needsMe = (s) => !isObserved(s) && !superseded.has(s.id) && (attention(s.state) === "waiting" || (attention(s.state) === "error" && s.unread));
+const needsMe = (s) => !isObserved(s) && !s.archived && !superseded.has(s.id) && (attention(s.state) === "waiting" || (attention(s.state) === "error" && s.unread));
 // A batch retried on a machine leaves the earlier attempt behind; only the
 // latest attempt per (batch, machine) can need the operator.
 let superseded = new Set();
@@ -390,6 +394,8 @@ function computeSuperseded() {
   }
 }
 const isActive = (s) => !isObserved(s) && ["running", "waiting"].includes(attention(s.state));
+// Live managed work cannot be archived (the hub refuses it too).
+const canArchive = (s) => isObserved(s) || ["idle", "failed", "lost", "stopped"].includes(s.state);
 const groupNames = (n) => [...S.mgroups.values()].filter((g) => (g.node_ids || []).includes(n.id)).map((g) => g.name);
 
 function machineStatus(n) {
@@ -896,9 +902,23 @@ function renderList() {
       <span class="m">${esc(meta.join(" · "))}</span>
     </div>`;
   };
+  // Content matches from the hub, for sessions the title filter missed.
+  const shownIds = new Set(list.map((s) => s.id));
+  const WHERE = { title: "标题", input: "指令", reply: "回复", transcript: "对话" };
+  const hits = S.filter.q.length >= 2 ? (S.searchHits || []).filter((h) => S.sessions.has(h.session_id) && !shownIds.has(h.session_id)
+    && (!S.machine || S.sessions.get(h.session_id).node_id === S.machine)) : [];
+  const hitHtml = hits.length ? `<div class="group">内容匹配</div>${hits.map((h) => {
+    const s = S.sessions.get(h.session_id);
+    return `<div class="item hit ${S.selected === s.id ? "sel" : ""}" role="listitem" data-session="${s.id}">
+      <span class="sd ${attention(s.state)}"></span><span class="t">${esc(s.title || "(无标题)")}</span><span class="when">${esc(ago(s.updated_at))}</span>
+      <span class="m"><b>${WHERE[h.where] || ""}</b> ${esc(h.snippet)}</span></div>`;
+  }).join("")}` : "";
+  const archivable = (items) => items.filter(canArchive).length;
   const html = groups.filter(([, items]) => items.length)
-    .map(([label, items]) => `<div class="group">${label}</div>${items.map(item).join("")}`).join("");
-  $("#list").innerHTML = html || `<div class="list-empty">${S.sessions.size ? "没有符合筛选条件的对话" : "还没有对话<br>点击上方「新任务」开始"}</div>`;
+    .map(([label, items]) => `<div class="group">${label}${S.filter.status !== "archived" && ["今天", "更早"].includes(label) && archivable(items) > 1
+      ? `<button class="quiet group-act" data-archive-group="${label}" title="把这一组中已结束的对话归档">全部归档</button>` : ""}</div>${items.map(item).join("")}`).join("");
+  S.listGroups = Object.fromEntries(groups.map(([label, items]) => [label, items.map((x) => x.id)]));
+  $("#list").innerHTML = hitHtml + html || `<div class="list-empty">${S.filter.status === "archived" ? "没有已归档的对话" : S.sessions.size ? "没有符合筛选条件的对话" : "还没有对话<br>点击上方「新任务」开始"}</div>`;
 }
 
 // ---------------------------------------------------------------- main
@@ -1050,6 +1070,8 @@ function renderConvoHead() {
       <div class="sub">${statePill(s)}&nbsp; ${esc([nodeName(s.node_id), agentName(s.agent_kind)].join(" · "))}${s.project_id ? ` · <a href="#" data-project="${esc(s.project_id)}">${esc(projectName(s.project_id))}</a>` : s.workdir ? ` · ${esc(s.workdir)}` : ""}</div></div>
     <div class="actions">
       <button data-action="new-here" title="在同一台机器和目录新建任务">${icon("plus")}新建</button>
+      ${s.archived ? `<button data-unarchive="${s.id}" title="放回对话列表">取消归档</button>`
+        : canArchive(s) ? `<button data-archive="${s.id}" title="从列表中隐藏；有新动态时会自动回来">${icon("archive")}归档</button>` : ""}
     </div>
     ${c.managed ? `<div class="actions">
       ${c.interrupt ? `<button data-action="interrupt" title="中断当前回合，会话保留">${icon("pause")}中断</button>` : ""}
@@ -1923,7 +1945,7 @@ document.addEventListener("click", (ev) => {
   if (!ev.target.closest("#machine-pop, #machine-btn")) closeMachinePicker();
   if (!ev.target.closest("#chip-pop, [data-chip]")) $("#chip-pop")?.classList.add("hidden");
   if (!ev.target.closest("#mention-pop, #quick-form textarea")) $("#mention-pop")?.classList.add("hidden");
-  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename],[data-goal],[data-goal-new],[data-goal-edit],[data-goal-archive],[data-goal-task],[data-batch],[data-retry],[data-rename],[data-node-rename],[data-node-labels]");
+  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename],[data-goal],[data-goal-new],[data-goal-edit],[data-goal-archive],[data-goal-task],[data-batch],[data-retry],[data-rename],[data-node-rename],[data-node-labels],[data-archive],[data-unarchive],[data-archive-group]");
   if (!t) return;
   if (t.dataset.pick !== undefined) return setMachine(t.dataset.pick);
   if (t.dataset.view) { ev.preventDefault(); return setView(t.dataset.view); }
@@ -1937,6 +1959,14 @@ document.addEventListener("click", (ev) => {
   if (t.dataset.retry) return retryBatch(t.dataset.retry);
   if (t.dataset.rename !== undefined) return renameSession();
   if (t.dataset.nodeRename) return editNode(t.dataset.nodeRename, "name");
+  if (t.dataset.archive) return archive([t.dataset.archive], true);
+  if (t.dataset.unarchive) return archive([t.dataset.unarchive], false);
+  if (t.dataset.archiveGroup) {
+    const ids = (S.listGroups?.[t.dataset.archiveGroup] || []).filter((id) => canArchive(S.sessions.get(id)));
+    if (ids.length && confirm(`归档「${t.dataset.archiveGroup}」中 ${ids.length} 个已结束的对话？它们有新动态时会自动回到列表。`)) archive(ids, true);
+    return;
+  }
+  if (t.dataset.action === "shortcuts") return toggleShortcuts();
   if (t.dataset.nodeLabels) return editNode(t.dataset.nodeLabels, "labels");
   if (t.dataset.merge) return mergeProjects(t.dataset.merge.split(","));
   if (t.dataset.projRename !== undefined) return renameProject();
@@ -2008,6 +2038,27 @@ async function editNode(id, what) {
   } catch (e) { toast("保存失败：" + e.message); }
 }
 
+// Server-side content search, debounced; results join the list.
+let searchTimer = null, searchSeq = 0;
+function searchSoon(q) {
+  clearTimeout(searchTimer);
+  if (q.length < 2) { S.searchHits = []; return; }
+  searchTimer = setTimeout(async () => {
+    const seq = ++searchSeq;
+    try {
+      const hits = await api("GET", `/v1/api/search?q=${encodeURIComponent(q)}&limit=50`);
+      if (seq === searchSeq) { S.searchHits = hits; renderList(); }
+    } catch { /* keep the local filter */ }
+  }, 300);
+}
+
+async function archive(ids, archived) {
+  try {
+    const r = await api("POST", "/v1/api/sessions/archive", { session_ids: ids, archived });
+    toast(archived ? `已归档 ${r.changed.length} 个对话${r.skipped?.length ? `（${r.skipped.length} 个仍在运行，未归档）` : ""}` : "已取消归档");
+  } catch (e) { toast("操作失败：" + e.message); }
+}
+
 async function renameSession() {
   const s = S.sessions.get(S.selected);
   const title = prompt("对话标题", s?.title || "");
@@ -2029,7 +2080,7 @@ document.addEventListener("submit", (ev) => {
   if (ev.target.dataset.form) { ev.preventDefault(); submitAdminForm(ev.target); }
 });
 document.addEventListener("input", (ev) => {
-  if (ev.target.id === "search") { S.filter.q = ev.target.value.trim().toLowerCase(); renderList(); }
+  if (ev.target.id === "search") { S.filter.q = ev.target.value.trim().toLowerCase(); renderList(); searchSoon(ev.target.value.trim()); }
   if (ev.target.id === "machine-q") renderMachineOptions(ev.target.value.trim().toLowerCase());
   if (ev.target.id === "fleet-q") { S.fleet.q = ev.target.value.trim(); renderFleet(); }
   if (ev.target.id === "proj-q") { S.projQ = ev.target.value.trim(); renderProjects(); }
@@ -2038,14 +2089,52 @@ document.addEventListener("input", (ev) => {
     ev.target.style.height = ev.target.scrollHeight + "px";
   }
 });
+// Keyboard: j/k (or arrows) walk the conversation list, / searches,
+// ? lists every shortcut.
+const SHORTCUTS = [["N", "新任务"], ["/ 或 ⌘K", "搜索对话"], ["J / ↓", "下一个对话"], ["K / ↑", "上一个对话"], ["G 然后 O", "总览"],
+  ["G 然后 A", "需要处理"], ["G 然后 P", "项目"], ["G 然后 G", "目标"], ["Enter", "发送（输入框中）"], ["Esc", "返回 / 关闭"], ["?", "显示这份列表"]];
+function toggleShortcuts(force) {
+  let el = $("#shortcuts");
+  if (el && force !== true) { el.remove(); return; }
+  if (el) return;
+  el = document.createElement("div");
+  el.id = "shortcuts";
+  el.className = "shortcuts";
+  el.setAttribute("role", "dialog");
+  el.innerHTML = `<h3>${icon("keyboard")}键盘快捷键</h3><dl>${SHORTCUTS.map(([k, v]) => `<dt>${k.split(" ").map((x) => /^(或|然后)$/.test(x) ? x : `<kbd>${esc(x)}</kbd>`).join(" ")}</dt><dd>${v}</dd>`).join("")}</dl>`;
+  document.body.append(el);
+}
+function stepList(dir) {
+  const items = [...document.querySelectorAll("#list .item")];
+  if (!items.length) return;
+  let i = items.findIndex((x) => x.classList.contains("sel"));
+  i = i < 0 ? (dir > 0 ? 0 : items.length - 1) : Math.min(items.length - 1, Math.max(0, i + dir));
+  items[i].scrollIntoView({ block: "nearest" });
+  openSession(items[i].dataset.session);
+}
+let gPending = 0;
 document.addEventListener("keydown", (ev) => {
+  const typing = ev.target.closest?.("input, textarea, select, [contenteditable]") || document.querySelector("dialog[open]");
+  if (!typing && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    if (Date.now() - gPending < 1200) {
+      const view = { o: "fleet", a: "attention", p: "projects", g: "goals" }[ev.key.toLowerCase()];
+      gPending = 0;
+      if (view) { ev.preventDefault(); return setView(view); }
+    }
+    if (ev.key === "g") { gPending = Date.now(); return; }
+    if (ev.key === "j" || ev.key === "ArrowDown") { ev.preventDefault(); return stepList(1); }
+    if (ev.key === "k" || ev.key === "ArrowUp") { ev.preventDefault(); return stepList(-1); }
+    if (ev.key === "/") { ev.preventDefault(); return $("#search").focus(); }
+    if (ev.key === "?") { ev.preventDefault(); return toggleShortcuts(); }
+  }
+  if (ev.key === "Escape" && $("#shortcuts")) { $("#shortcuts").remove(); return; }
   if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
     if (ev.target.id === "followup") { ev.preventDefault(); sendFollowUp(); }
-    else if (ev.target.closest("#dispatch-form")) { ev.preventDefault(); ev.target.closest("form").requestSubmit(); }
+    else if (ev.target.closest?.("#dispatch-form")) { ev.preventDefault(); ev.target.closest?.("form").requestSubmit(); }
   }
   if (ev.key === "k" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); $("#search").focus(); }
   // N anywhere outside a text field starts a new task.
-  if ((ev.key === "n" || ev.key === "N") && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.target.closest("input, textarea, select, [contenteditable]")
+  if ((ev.key === "n" || ev.key === "N") && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.target.closest?.("input, textarea, select, [contenteditable]")
       && !document.querySelector("dialog[open]")) {
     ev.preventDefault();
     if ($("#quick-form")) $("#quick-form textarea").focus(); else openQuick();
@@ -2064,7 +2153,7 @@ document.addEventListener("keydown", (ev) => {
     return;
   }
   if (ev.key === "Enter" && ev.target.id === "machine-q") { ev.preventDefault(); ($("#machine-opts .mopt.kb") || $("#machine-opts .mopt"))?.click(); return; }
-  if (ev.key === "Escape" && !document.querySelector("dialog[open]") && S.view !== "empty" && !ev.target.closest("input,textarea")) closeSession();
+  if (ev.key === "Escape" && !document.querySelector("dialog[open]") && S.view !== "empty" && !ev.target.closest?.("input,textarea")) closeSession();
 });
 $("#btn-new").innerHTML = `${icon("plus")}新任务`;
 $("#btn-new").onclick = () => openQuick();

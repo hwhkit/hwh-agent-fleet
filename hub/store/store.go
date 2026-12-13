@@ -115,6 +115,7 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"api_tokens", "expires_at", "TEXT"},                        // V0.5
 	{"enroll_tokens", "max_uses", "INTEGER NOT NULL DEFAULT 1"}, // V0.7
 	{"enroll_tokens", "uses", "INTEGER NOT NULL DEFAULT 0"},     // V0.7
+	{"sessions", "archived", "INTEGER NOT NULL DEFAULT 0"},      // V0.7
 }
 
 // postMigrate runs after addedColumns: DDL that references an added

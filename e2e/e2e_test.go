@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -499,6 +500,18 @@ func TestEndToEnd(t *testing.T) {
 	}
 	unarchive := false
 	e.do("PATCH", "/v1/api/goal-groups/"+goal.ID, proto.UpdateGoalGroupRequest{Archived: &unarchive}, &g2)
+	// V0.7 focus: content search, bulk archive.
+	var hits []proto.SearchHit
+	e.do("GET", "/v1/api/search?q="+url.QueryEscape("this will fail"), nil, &hits)
+	if len(hits) == 0 || hits[0].SessionID != retry.Sessions[0].ID && hits[0].SessionID != failing.Sessions[0].ID {
+		t.Fatalf("search: %+v", hits)
+	}
+	var arch proto.ArchiveSessionsResponse
+	e.do("POST", "/v1/api/sessions/archive", proto.ArchiveSessionsRequest{SessionIDs: []string{failing.Sessions[0].ID}, Archived: true}, &arch)
+	if len(arch.Changed) != 1 || !e.session(failing.Sessions[0].ID).Archived {
+		t.Fatalf("archive: %+v", arch)
+	}
+	e.do("POST", "/v1/api/sessions/archive", proto.ArchiveSessionsRequest{SessionIDs: []string{failing.Sessions[0].ID}, Archived: false}, &arch)
 
 	// 14. V0.2 fleet operations: preview, batch stop, emergency stop.
 	var pv proto.DispatchPreview

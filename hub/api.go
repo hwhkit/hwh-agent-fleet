@@ -369,6 +369,22 @@ func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, v, err)
 }
 
+func (s *Server) handleArchiveSessions(w http.ResponseWriter, r *http.Request) {
+	var req proto.ArchiveSessionsRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.ArchiveSessions(r.Context(), req.SessionIDs, req.Archived)
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	v, err := s.store.Search(r.Context(), r.URL.Query().Get("q"), limit)
+	respond(w, http.StatusOK, v, err)
+}
+
 func (s *Server) handleUpdateGoalGroup(w http.ResponseWriter, r *http.Request) {
 	var req proto.UpdateGoalGroupRequest
 	if err := decode(r, &req); err != nil {

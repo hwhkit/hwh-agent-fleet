@@ -157,6 +157,8 @@ func (s *Server) routes() {
 	api("PATCH /v1/api/projects/{id}", s.handleUpdateProject)
 	api("POST /v1/api/projects/{id}/merge", s.handleMergeProjects)
 	api("GET /v1/api/sessions", s.handleListSessions)
+	api("POST /v1/api/sessions/archive", s.handleArchiveSessions)
+	api("GET /v1/api/search", s.handleSearch)
 	api("GET /v1/api/sessions/{id}", s.handleGetSession)
 	api("PATCH /v1/api/sessions/{id}", s.handleUpdateSession)
 	api("GET /v1/api/sessions/{id}/turns", s.handleListTurns)
