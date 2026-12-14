@@ -206,6 +206,7 @@ func TestEndToEnd(t *testing.T) {
 		Workdir: filepath.Join(work, "sub"), Title: "local tinkering", UpdatedAt: obsAt}})
 	os.WriteFile(obsFile, ob, 0o600)
 	t.Setenv("AGENT_FLEET_FAKE_OBSERVED", obsFile)
+	t.Setenv("AGENT_FLEET_FAKE_LOGGED_IN", "0") // V0.7.1: flipped to "1" in step 3
 	// V0.5: and its conversation, synced incrementally.
 	trFile := filepath.Join(root, "native-local-1.transcript")
 	os.WriteFile(trFile, []byte("user: 看看构建为什么失败\nassistant: 缺少依赖，已补上\n"), 0o600)
@@ -293,11 +294,18 @@ func TestEndToEnd(t *testing.T) {
 	if nodeView.Presence != proto.PresenceOnline || len(nodeView.Agents) == 0 {
 		t.Fatalf("node view: %+v", nodeView)
 	}
+	if a := nodeView.Agents[0]; a.LoggedIn == nil || *a.LoggedIn {
+		t.Fatalf("agent login state should be reported as logged out: %+v", a)
+	}
 
-	// 3. Follow-up turn on the same native session.
+	// 3. Follow-up turn on the same native session. The agent was logged in
+	// meanwhile; the end of the turn re-detects agents (V0.7.1), so the
+	// console learns it without waiting for the periodic refresh.
+	os.Setenv("AGENT_FLEET_FAKE_LOGGED_IN", "1")
 	var turn proto.Turn
 	e.do("POST", "/v1/api/sessions/"+s1.ID+"/messages", proto.SendMessageRequest{Text: "second"}, &turn)
 	e.waitTurn(s1.ID, turn.ID)
+	e.waitLoggedIn(cfg.NodeID)
 	got = e.waitState(s1.ID, proto.SessionIdle)
 	if got.Summary != "echo: second" || got.NativeSessionID != e.session(s1.ID).NativeSessionID {
 		t.Fatalf("after follow-up: %+v", got)
@@ -788,6 +796,20 @@ func (e *env) waitPresence(nodeID string, want proto.NodePresence) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	e.t.Fatalf("node %s never became %s", nodeID, want)
+}
+
+func (e *env) waitLoggedIn(nodeID string) {
+	e.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		var n proto.Node
+		e.do("GET", "/v1/api/nodes/"+nodeID, nil, &n)
+		if len(n.Agents) > 0 && n.Agents[0].LoggedIn != nil && *n.Agents[0].LoggedIn {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	e.t.Fatalf("node %s never reported its agent as logged in", nodeID)
 }
 
 func hasMessage(evs []proto.EventPayload, text string) bool {

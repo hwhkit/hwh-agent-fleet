@@ -102,3 +102,24 @@ func contains(xs []string, s string) bool {
 	}
 	return false
 }
+
+func TestParseAuthStatus(t *testing.T) {
+	for _, c := range []struct {
+		out  string
+		want string
+	}{
+		{`{"loggedIn": false, "authMethod": "none"}`, "false"},
+		{`{"loggedIn": true, "authMethod": "claude.ai"}`, "true"},
+		{`{"authMethod": "none"}`, "unknown"},
+		{"error: unknown command 'auth'", "unknown"},
+		{"", "unknown"},
+	} {
+		got := "unknown"
+		if v := parseAuthStatus([]byte(c.out)); v != nil {
+			got = map[bool]string{true: "true", false: "false"}[*v]
+		}
+		if got != c.want {
+			t.Errorf("parseAuthStatus(%q) = %s, want %s", c.out, got, c.want)
+		}
+	}
+}
