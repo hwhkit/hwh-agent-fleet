@@ -48,6 +48,7 @@ type Daemon struct {
 	cmdWake   chan struct{}
 	observe   atomic.Bool
 	inv       atomic.Pointer[proto.InventoryBody] // cached; sent in hello.auth
+	invKick   chan struct{}                       // re-detect agents now (e.g. after a turn)
 }
 
 // New loads an enrolled daemon's state from disk.
@@ -62,7 +63,7 @@ func New(opts Options) (*Daemon, error) {
 	if err := p.EnsureDirs(); err != nil {
 		return nil, err
 	}
-	d := &Daemon{opts: opts, log: opts.Log, cmdWake: make(chan struct{}, 1)}
+	d := &Daemon{opts: opts, log: opts.Log, cmdWake: make(chan struct{}, 1), invKick: make(chan struct{}, 1)}
 	var err error
 	if d.cfg, err = LoadConfig(p); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -174,8 +175,19 @@ func (d *Daemon) baseInventory() *proto.InventoryBody {
 		Agents: []proto.AgentInstall{}, Resources: &proto.Resources{CPUs: runtime.NumCPU()}}
 }
 
-// inventoryLoop re-detects agents periodically and reports changes as
-// node.inventory (the hub also gets the cached value on every handshake).
+// kickInventory asks the inventory loop to re-detect agents soon, without
+// blocking. Called when a turn ends, so a login fixed on the machine (or one
+// that just expired) shows up in the console right away.
+func (d *Daemon) kickInventory() {
+	select {
+	case d.invKick <- struct{}{}:
+	default:
+	}
+}
+
+// inventoryLoop re-detects agents periodically (and when kicked) and reports
+// changes as node.inventory (the hub also gets the cached value on every
+// handshake).
 func (d *Daemon) inventoryLoop(ctx context.Context) {
 	t := time.NewTicker(InventoryRefresh)
 	defer t.Stop()
@@ -184,6 +196,7 @@ func (d *Daemon) inventoryLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-d.invKick:
 		}
 		inv := d.detectInventory(ctx)
 		if ctx.Err() != nil {

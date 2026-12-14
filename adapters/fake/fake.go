@@ -41,7 +41,13 @@ func (Adapter) Detect(context.Context) (*proto.AgentInstall, error) {
 	if os.Getenv("AGENT_FLEET_FAKE") != "1" {
 		return nil, adapters.ErrUnsupported
 	}
-	return &proto.AgentInstall{Kind: Kind, Version: "1.0.0", Path: "builtin"}, nil
+	inst := &proto.AgentInstall{Kind: Kind, Version: "1.0.0", Path: "builtin"}
+	// AGENT_FLEET_FAKE_LOGGED_IN=0/1 simulates the agent's login state.
+	if v := os.Getenv("AGENT_FLEET_FAKE_LOGGED_IN"); v != "" {
+		in := v == "1"
+		inst.LoggedIn = &in
+	}
+	return inst, nil
 }
 
 // Discover returns the sessions listed in the JSON file named by

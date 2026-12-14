@@ -323,7 +323,15 @@ function renderFilters() {
 // remembered on this device; a machine that disappears resets it.
 const liveMachines = () => [...S.nodes.values()].filter((n) => n.admin_state !== "revoked")
   .sort((a, b) => (a.presence === "online" ? 0 : 1) - (b.presence === "online" ? 0 : 1) || a.name.localeCompare(b.name));
-const machineAgents = (n) => (n?.agents || []).map((a) => agentName(a.kind)).join("、");
+const machineAgents = (n) => (n?.agents || []).map((a) => agentName(a.kind) + (a.logged_in === false ? "（未登录）" : "")).join("、");
+
+// Agent login (V0.7.1). The daemon reports logged_in from the agent CLI's own
+// status command; false means every task on that machine will fail to start.
+const LOGIN_CMD = { claude_code: "claude auth login", codex: "codex login" };
+const loginCmd = (kind) => LOGIN_CMD[kind] || "登录命令";
+const loggedOut = (n, kind) => (n?.agents || []).some((a) => a.kind === kind && a.logged_in === false);
+// Errors an agent prints when its login is missing or expired.
+const AUTH_ERROR = /failed to authenticate|oauth (session|token)|not logged in|please run \/?login|invalid api key|authentication_error|401 unauthorized/i;
 
 function setMachine(id) {
   S.machine = id || "";
@@ -425,6 +433,8 @@ function fleetHealth() {
     const last = n.last_seen_at ? new Date(n.last_seen_at) : null;
     if (n.presence !== "online" && (!last || Date.now() - last > 86400000)) items.push({ n, tone: "error", text: last ? `已离线 ${ago(last)}` : "纳管后从未上线" });
     if (n.presence === "online" && !(n.agents || []).length) items.push({ n, tone: "waiting", text: "没有检测到智能体：需要在这台机器上安装并登录 Claude Code 或 Codex" });
+    for (const a of n.agents || []) if (a.logged_in === false)
+      items.push({ n, tone: "error", text: `${agentName(a.kind)} 未登录，派到这台机器的任务会失败：在这台机器上用运行控制端的账户执行 ${loginCmd(a.kind)}` });
     if (S.hubVersion && n.daemon_version && ![S.hubVersion, n.daemon_version].some((v) => v.startsWith("dev")) && n.daemon_version !== S.hubVersion)
       items.push({ n, tone: "waiting", text: `控制端版本 ${n.daemon_version}，服务端 ${S.hubVersion}：建议升级控制端` });
     if (n.admin_state === "cordoned") items.push({ n, tone: "", text: "已隔离，不接收新任务" });
@@ -1260,6 +1270,13 @@ function renderStream() {
         ${failedHere ? `<div class="failed-note" role="status"><b>${esc(STATE_LABEL[s.state] || s.state)}</b>${s.summary ? `<span>${esc(s.summary)}</span>` : ""}</div>`
           : !t.started_at ? `<div class="working"><span class="sd"></span>等待节点认领</div>` : ""}`;
     }).join("") || `<p class="notice">任务已派发，等待节点认领。</p>`;
+    // The agent could not authenticate: say what to run, and where.
+    const lastTurn = turns[turns.length - 1];
+    if (s.state === "failed" && AUTH_ERROR.test(`${s.summary || ""}\n${lastTurn?.summary || ""}`)) {
+      const node = S.nodes.get(s.node_id);
+      html += `<div class="failed-note auth-note" role="status"><b>${esc(agentName(s.agent_kind))} 未登录或登录已过期</b>
+        <span>在 ${esc(node?.name || "这台机器")} 上，用运行控制端的账户执行 <code>${esc(loginCmd(s.agent_kind))}</code>，完成后点右上角「新建」重新派发。</span></div>`;
+    }
   }
   // Content only appends, so what the reader opened is kept by position.
   const sameSession = box.dataset.session === S.selected;
@@ -1385,7 +1402,7 @@ function renderRail() {
       ["状态", `${n.presence === "online" ? "在线" : "离线"} · ${{ active: "正常", cordoned: "已隔离" }[n.admin_state] || n.admin_state}`],
       ["系统", `${n.os}/${n.arch}`],
       n.hostname && n.hostname !== n.name && ["主机名", n.hostname, true],
-      ["智能体", (n.agents || []).map((a) => `${agentName(a.kind)} ${a.version || ""}`.trim()).join("、") || "未检测到"],
+      ["智能体", (n.agents || []).map((a) => `${agentName(a.kind)} ${a.version || ""}`.trim() + (a.logged_in === false ? "（未登录）" : "")).join("、") || "未检测到"],
       ["Daemon", n.daemon_version, true],
       n.last_seen_at && ["最近在线", new Date(n.last_seen_at).toLocaleString()],
     ].filter(Boolean);
@@ -1397,7 +1414,7 @@ function renderRail() {
     const online = [...S.nodes.values()].filter((n) => n.presence === "online" && n.admin_state !== "revoked");
     html += `<section><h3>在线机器</h3>${online.length
       ? `<div class="machines">${online.map((n) => `<button class="machine feature" data-pick="${n.id}" title="切换到这台机器">
-          <span class="sd"></span><span>${esc(n.name)}</span><span class="a">${esc((n.agents || []).map((a) => agentName(a.kind)).join("、") || "未检测到智能体")}</span></button>`).join("")}</div>`
+          <span class="sd"></span><span>${esc(n.name)}</span><span class="a">${esc(machineAgents(n) || "未检测到智能体")}</span></button>`).join("")}</div>`
       : `<p class="rail-note">暂无在线机器</p>`}</section>`;
   }
   $("#rail").innerHTML = html;
@@ -1545,7 +1562,9 @@ function renderQuickChips() {
   const send = $("#quick-send");
   if (send) send.disabled = !n || !Q.agent || !Q.dir;
   const hint = $("#quick-hint");
-  if (hint && n) hint.textContent = n.presence === "online" ? "" : "这台机器离线，任务会排队，上线后开始";
+  if (hint && n) hint.textContent = loggedOut(n, Q.agent)
+    ? `这台机器上的 ${agentName(Q.agent)} 未登录，任务会失败：先在这台机器上执行 ${loginCmd(Q.agent)}`
+    : n.presence === "online" ? "" : "这台机器离线，任务会排队，上线后开始";
 }
 
 function quickComposer(placeholder) {
@@ -1707,7 +1726,8 @@ function openChip(kind, anchor) {
       + `<div class="ptitle">其他目录（发送时登记为项目）</div><input id="dir-input" placeholder="${node?.os === "windows" ? "C:\\src\\app" : "/home/me/src/app"}" spellcheck="false">`;
   } else if (kind === "agent") {
     const agents = S.nodes.get(Q.node)?.agents || [];
-    html = agents.map((a) => opt("a:" + a.kind, a.kind === Q.agent, "<span></span>", agentName(a.kind), a.version)).join("")
+    html = agents.map((a) => opt("a:" + a.kind, a.kind === Q.agent, "<span></span>", agentName(a.kind),
+      [a.version, a.logged_in === false && "未登录"].filter(Boolean).join(" · "))).join("")
       || `<div class="list-empty">这台机器上没有检测到智能体</div>`;
   }
   pop.innerHTML = html;
@@ -1846,7 +1866,7 @@ function adminBody() {
             <div class="mc-tags">${Object.entries(n.labels || {}).map(([k, v]) => `<span class="tag">${esc(v ? `${k}:${v}` : k)}</span>`).join("")}</div></td>
           <td>${esc(n.os)}/${esc(n.arch)}</td>
           <td>${n.presence === "online" ? "在线" : "离线"} · ${{ active: "正常", cordoned: "已隔离", revoked: "已吊销" }[n.admin_state]}</td>
-          <td>${(n.agents || []).map((a) => `${esc(agentName(a.kind))} <span class="muted">${esc(a.version)}</span>`).join("<br>") || "—"}</td>
+          <td>${(n.agents || []).map((a) => `${esc(agentName(a.kind))} <span class="muted">${esc(a.version)}</span>${a.logged_in === false ? ` <span class="tag warn-tag" title="${esc(loginCmd(a.kind))}">未登录</span>` : ""}`).join("<br>") || "—"}</td>
           <td class="mono">${esc(n.daemon_version)}</td>
           <td style="white-space:nowrap"><button class="quiet" data-node-rename="${n.id}">改名</button><button class="quiet" data-node-labels="${n.id}">标签</button>${n.admin_state === "active" ? `<button class="quiet" data-action="node-admin" data-id="${n.id}" data-to="cordoned">隔离</button>` : ""}
               ${n.admin_state === "cordoned" ? `<button class="quiet" data-action="node-admin" data-id="${n.id}" data-to="active">恢复</button>` : ""}

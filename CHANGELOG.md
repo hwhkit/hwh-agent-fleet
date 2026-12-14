@@ -2,6 +2,12 @@
 
 版本按 `vX.Y.0-dev` → `vX.Y.0-test` → `vX.Y.0` 三段发版，规则见 [docs/README.md §二](docs/README.md)。
 
+## v0.7.1 — 智能体登录状态
+
+### 修复
+- **Claude Code 未登录时不再“派了才知道”**：以前机器上的 Claude Code 未登录或登录过期时，控制台照常显示可用，任务派出去才失败，只留下一句 `Failed to authenticate: OAuth session expired`。现在 daemon 用 `claude auth status`（CLI 自己的状态命令，不读凭据文件）探测登录状态，每个回合结束后也会立即重新探测，登录修好后很快就能看到。
+- 控制台在总览的「需要关注」、机器卡片、节点表、新建任务的智能体选择和提示里标出「未登录」，并给出要在该机器上执行的命令（`claude auth login`）；因登录失败的任务在对话末尾直接说明原因和处理办法。
+
 ## v0.7.0 — 操作者体验：总览、项目、目标、接入与降噪
 
 ### 第 1 轮 · 看全局

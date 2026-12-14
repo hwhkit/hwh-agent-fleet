@@ -45,8 +45,9 @@ func (*Adapter) Capabilities() adapters.Capabilities {
 		StructuredOutput: true, PlanUpdates: true, Usage: true, Observe: true, Interactive: true}
 }
 
-// Detect finds `claude` on PATH and reads its version. Login state is left
-// unknown: we never inspect credential files.
+// Detect finds `claude` on PATH and reads its version and login state. The
+// login state is the CLI's own report from `claude auth status`; we never
+// inspect credential files ourselves.
 func (*Adapter) Detect(ctx context.Context) (*proto.AgentInstall, error) {
 	path, err := exec.LookPath("claude")
 	if err != nil {
@@ -60,7 +61,24 @@ func (*Adapter) Detect(ctx context.Context) (*proto.AgentInstall, error) {
 	if f := strings.Fields(v); len(f) > 0 {
 		v = f[0]
 	}
-	return &proto.AgentInstall{Kind: proto.AgentClaudeCode, Version: v, Path: path}, nil
+	inst := &proto.AgentInstall{Kind: proto.AgentClaudeCode, Version: v, Path: path}
+	// `auth status` prints JSON and exits 1 when logged out, so stdout is
+	// parsed whatever the exit code. CLIs without the subcommand print no
+	// JSON and the state stays unknown.
+	out, _ = exec.CommandContext(ctx, path, "auth", "status").Output()
+	inst.LoggedIn = parseAuthStatus(out)
+	return inst, nil
+}
+
+// parseAuthStatus reads `claude auth status` output; nil means unknown.
+func parseAuthStatus(out []byte) *bool {
+	var st struct {
+		LoggedIn *bool `json:"loggedIn"`
+	}
+	if json.Unmarshal(out, &st) != nil {
+		return nil
+	}
+	return st.LoggedIn
 }
 
 // TurnArgs builds the CLI arguments for one turn. nativeID is always set: on

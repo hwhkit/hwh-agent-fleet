@@ -659,5 +659,8 @@ func (m *SessionManager) forward(id string, line []byte) error {
 		m.d.log.Error("dropping oversized runner record", "session", id, "rseq", rec.RSeq, "err", err)
 		return nil
 	}
+	if err == nil && rec.Kind == proto.EvtTurnCompleted {
+		m.d.kickInventory()
+	}
 	return err
 }
