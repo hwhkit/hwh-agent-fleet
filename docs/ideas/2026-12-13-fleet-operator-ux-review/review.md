@@ -2,7 +2,7 @@
 title: 多机多仓库操作者视角的体验评审（V0.6 之后）
 category: idea
 date: 2026-12-13
-status: active
+status: done
 milestone: V0.7
 ---
 

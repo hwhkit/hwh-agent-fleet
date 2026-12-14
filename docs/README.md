@@ -182,7 +182,7 @@ git push origin release/v0.1 v0.1.1
 
 | 分支 | 类型 | 状态 | 基准 / 关联里程碑 | 说明 |
 |---|---|---|---|---|
-| `main` | 主干 | `active` | V0.6 | 与最新正式版一致；各版本按顺序快进合入 |
+| `main` | 主干 | `active` | V0.7 | 与最新正式版一致；各版本按顺序快进合入 |
 | `docs/merge-architecture-review` | 工作分支 | `merged` | M0.5 | 评审分支与 M1 的合并结果；已随 v0.4.0 进入 `main` |
 | `feat/v0.1` | 工作分支 | `released` | V0.1 | V0.1 开发线：`v0.1.0-dev` → `v0.1.0-test` |
 | `release/v0.1` | 版本分支 | `maintained` | V0.1 | 正式版 `v0.1.0`；只收补丁 |
@@ -196,7 +196,10 @@ git push origin release/v0.1 v0.1.1
 | `release/v0.5` | 版本分支 | `maintained` | V0.5 | 正式版 `v0.5.0`；只收补丁 |
 | `chore/v0.6-cleanup-release` | 工作分支 | `released` | V0.6 | 基于 `v0.5.0`：冗余清理、SCRAM 登录、网络与资源整改、Makefile 与 GitHub Release |
 | `feat/v0.6-console-redesign` | 工作分支 | `released` | V0.6 | 基于 `chore/v0.6-cleanup-release`：控制台重做；`v0.6.0-dev` → `v0.6.0-test` |
-| `release/v0.6` | 版本分支 | `active` | V0.6 | 正式版 `v0.6.0`；当前最新版本 |
+| `release/v0.6` | 版本分支 | `maintained` | V0.6 | 正式版 `v0.6.0`；只收补丁 |
+| `docs/v0.7-operator-ux-review` | 工作分支 | `released` | V0.7 | 基于 `v0.6.0`：多机多仓库操作者体验评审与迭代计划 |
+| `feat/ux1-fleet-overview` … `feat/ux5-focus` | 工作分支 | `released` | V0.7 | 5 轮迭代依次叠加；`v0.7.0-dev` → `v0.7.0-test` 打在 `feat/ux5-focus` |
+| `release/v0.7` | 版本分支 | `active` | V0.7 | 正式版 `v0.7.0`；当前最新版本 |
 
 ---
 
@@ -212,12 +215,12 @@ git push origin release/v0.1 v0.1.1
 | **Design** | 状态机规范 | [designs/2026-12-13-m0-baseline-architecture/state-machines.md](designs/2026-12-13-m0-baseline-architecture/state-machines.md) | `active` | M0 | 7 个核心状态机（由 `cmd/fsmdoc` 从 `proto/states.go` 自动生成） |
 | **Design** | Adapter 与 Runner 契约 | [designs/2026-12-13-m0-baseline-architecture/adapters.md](designs/2026-12-13-m0-baseline-architecture/adapters.md) | `active` | M0 | Adapter 接口、runner 本地控制通道（AF_UNIX / Windows 命名管道）、各 Agent 映射（Claude 已按 2.1.302 验证） |
 | **Design** | M0.5 设计修订规格 | [designs/2026-12-13-m0.5-design-updates/design-updates.md](designs/2026-12-13-m0.5-design-updates/design-updates.md) | `archived` | M0.5 | 修订内容已在 V0.1–V0.4 合入基线与代码，留档备查 |
-| **Plan** | V0.7 操作者体验迭代 | [plans/2026-12-13-v0.7-operator-ux-iterations/plan.md](plans/2026-12-13-v0.7-operator-ux-iterations/plan.md) | `active` | V0.7 | 5 轮 × 3 个痛点：总览、仓库、目标与批次、接入维护、降噪 |
+| **Plan** | V0.7 操作者体验迭代 | [plans/2026-12-13-v0.7-operator-ux-iterations/plan.md](plans/2026-12-13-v0.7-operator-ux-iterations/plan.md) | `done` | V0.7 | 5 轮 × 3 个痛点：总览、仓库、目标与批次、接入维护、降噪 |
 | **Plan** | V0.6 加固与发布 | [plans/2026-12-13-v0.6-hardening-and-release/plan.md](plans/2026-12-13-v0.6-hardening-and-release/plan.md) | `done` | V0.6 | 冗余清理、SCRAM 登录、网络与资源整改、Makefile、GitHub Release 自动发布、控制台重做 |
 | **Plan** | V0.5 开箱交付 | [plans/2026-12-13-v0.5-deployable-delivery/plan.md](plans/2026-12-13-v0.5-deployable-delivery/plan.md) | `done` | V0.5 | 账号密码登录、内置 HTTPS、观测会话对话同步、Windows 一键部署 |
 | **Plan** | V0.1–V0.4 版本路线图 | [plans/2026-12-13-v0.1-v0.4-release-roadmap/plan.md](plans/2026-12-13-v0.1-v0.4-release-roadmap/plan.md) | `done` | V0.1–V0.4 | 按版本切分的剩余评审项与新功能，dev / test / release 三段发版流程 |
 | **Plan** | M0.5 收口与 M1–M3 路线图 | [plans/2026-12-13-m0.5-revision-and-roadmap/plan.md](plans/2026-12-13-m0.5-revision-and-roadmap/plan.md) | `superseded` | M0.5–M3 | 排期已由 V0.1–V0.4 路线图取代；U-01~U-20 分级排期、M0.5 必改项与分阶段验收标准 |
-| **Idea** | 多机多仓库操作者体验评审 | [ideas/2026-12-13-fleet-operator-ux-review/review.md](ideas/2026-12-13-fleet-operator-ux-review/review.md) | `active` | V0.7 | 以 30 台机器、40 个仓库的操作者视角梳理 15 个痛点 |
+| **Idea** | 多机多仓库操作者体验评审 | [ideas/2026-12-13-fleet-operator-ux-review/review.md](ideas/2026-12-13-fleet-operator-ux-review/review.md) | `done` | V0.7 | 以 30 台机器、40 个仓库的操作者视角梳理 15 个痛点 |
 | **Idea** | 项目愿景与约束 | [ideas/2026-12-13-project-vision-and-constraints/vision.md](ideas/2026-12-13-project-vision-and-constraints/vision.md) | `active` | M0 | 项目背景、核心目标、五层雏形、最小侵入约束与选型讨论 |
 | **Idea** | M0 架构评审观点 | [ideas/2026-12-13-m0-architecture-review/review.md](ideas/2026-12-13-m0-architecture-review/review.md) | `archived` | M0.5 | 20 项隐患已在 V0.1–V0.4 处理完毕，留档备查 |
 

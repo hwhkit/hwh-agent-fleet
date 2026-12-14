@@ -2,12 +2,14 @@
 title: V0.7 操作者体验迭代计划（5 轮 × 3 个痛点）
 category: plan
 date: 2026-12-13
-status: active
+status: done
 milestone: V0.7
 ---
 
 # V0.7 操作者体验迭代计划
 
+> **状态：已完成，已发版 `v0.7.0`**（`release/v0.7`，基于 `feat/ux5-focus`）。
+>
 > 依据：[多机多仓库操作者视角的体验评审](../../ideas/2026-12-13-fleet-operator-ux-review/review.md)。每轮一个小分支，依次叠加；每轮结束时 `gofmt` / `go vet` / `go test ./...` 全绿并在浏览器里验证。
 
 | 轮次 | 分支 | 主题 | 解决的痛点 | 状态 |
