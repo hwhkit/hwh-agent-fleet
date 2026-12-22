@@ -54,9 +54,15 @@ type ControlRequest struct {
 	ApprovalID string         `json:"approval_id,omitempty"`
 	Decision   proto.Decision `json:"decision,omitempty"`
 	Note       string         `json:"note,omitempty"` // operator note forwarded with an approval decision
-	// Profile goes with OpSend (V0.8).
+	// Profile goes with OpSend (V0.8), and the values of the secrets it
+	// names, in memory only.
 	Profile *proto.EffectiveProfile `json:"profile,omitempty"`
+	Secrets map[string]string       `json:"secrets,omitempty"`
 }
+
+// SecretsEnv carries secret values (JSON) to a runner started for a turn
+// that needs them; the runner unsets it at once (V0.8).
+const SecretsEnv = "AGENT_FLEET_SECRETS"
 
 type ControlResponse struct {
 	ID    string `json:"id"`

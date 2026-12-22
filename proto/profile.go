@@ -47,6 +47,10 @@ type ProfileBody struct {
 	// on the machine, so every machine behaves the same (Claude Code:
 	// --setting-sources project,local and --strict-mcp-config).
 	IsolateUserConfig bool `json:"isolate_user_config,omitempty"`
+	// Secrets name hub-stored secrets the agent gets as environment
+	// variables of the same name (design §5.3). Only the names travel in
+	// commands; values are fetched online at the start of each turn.
+	Secrets []string `json:"secrets,omitempty"`
 }
 
 // MCPServer is a stdio MCP server.
@@ -103,7 +107,7 @@ func MergeProfiles(layers []ProfileLayer) *EffectiveProfile {
 	}
 	out := &EffectiveProfile{}
 	var instr []string
-	seenPlugin := map[string]bool{}
+	seenPlugin, seenSecret := map[string]bool{}, map[string]bool{}
 	for _, l := range layers {
 		b := l.Body
 		out.Sources = append(out.Sources, l.Source)
@@ -133,6 +137,12 @@ func MergeProfiles(layers []ProfileLayer) *EffectiveProfile {
 		}
 		if b.IsolateUserConfig {
 			out.Body.IsolateUserConfig = true
+		}
+		for _, n := range b.Secrets {
+			if !seenSecret[n] {
+				seenSecret[n] = true
+				out.Body.Secrets = append(out.Body.Secrets, n)
+			}
 		}
 	}
 	out.Body.Instructions = strings.Join(instr, "\n\n")
@@ -169,6 +179,11 @@ func (b ProfileBody) Validate() error {
 			return fmt.Errorf("plugins: empty path")
 		}
 	}
+	for _, n := range b.Secrets {
+		if !envNameRE.MatchString(n) {
+			return fmt.Errorf("secrets: %q is not a valid variable name", n)
+		}
+	}
 	if raw, _ := json.Marshal(b); len(raw) > MaxProfileBytes {
 		return fmt.Errorf("profile is %d bytes; the limit is %d", len(raw), MaxProfileBytes)
 	}
@@ -191,4 +206,29 @@ type UpdateProfileRequest struct {
 	Body        *ProfileBody         `json:"body,omitempty"`
 	Assignments *[]ProfileAssignment `json:"assignments,omitempty"`
 	Archived    *bool                `json:"archived,omitempty"`
+}
+
+// Secret is the console's view of a hub-stored secret: never its value.
+type Secret struct {
+	Name      string    `json:"name"`
+	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedBy string    `json:"updated_by"`
+}
+
+// SetSecretRequest is PUT /v1/api/secrets/{name}: write-only.
+type SetSecretRequest struct {
+	Value string `json:"value"`
+}
+
+// ValidSecretName: secrets are environment variables.
+func ValidSecretName(n string) bool { return envNameRE.MatchString(n) }
+
+// HandoffRequest is POST /v1/api/sessions/{id}/handoff (design §7.3): a new
+// session on another machine and/or agent, opened with a handoff package
+// built from this one. Empty node / agent keep the source's.
+type HandoffRequest struct {
+	NodeID      string    `json:"node_id,omitempty"`
+	AgentKind   AgentKind `json:"agent_kind,omitempty"`
+	Instruction string    `json:"instruction"`
+	Autonomy    Autonomy  `json:"autonomy,omitempty"`
 }

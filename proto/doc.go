@@ -28,6 +28,8 @@ const (
 	CapRPCTranscript   Capability = "rpc.transcript"
 	CapTermAttach      Capability = "term.attach" // V0.8: remote shell (node policy allow_terminal)
 	CapAgentLogin      Capability = "term.login"  // V0.8: login wizard (node policy allow_agent_login)
+	CapRPCSecret       Capability = "rpc.secret"  // V0.8: node takes secrets from the hub (policy accept_secrets)
+	CapRPCFsEdit       Capability = "rpc.fs_edit" // V0.8: file panel (policy allow_file_edit)
 	CapSessionAdopt    Capability = "cmd.session_adopt"
 	CapSelfUpgrade     Capability = "cmd.node_upgrade"
 	CapObserveSessions Capability = "evt.session_discovered"

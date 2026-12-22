@@ -257,6 +257,8 @@ profile_assignments(profile_id, scope, scope_id)   -- scope: default | machine_g
 | B. Hub 凭据库下发 | 多台机器用同一组 API Key | 桌面端填一次，按配置档的 `secrets` 名称下发 | 见下文"下发规则" |
 | C. 长期令牌 | 订阅用户批量接入 | 在桌面端执行 `claude setup-token` 生成令牌，存为凭据 B 下发（`CLAUDE_CODE_OAUTH_TOKEN`） | 使用前确认订阅条款是否允许多台机器自动化共用；规模大时改用 API Key |
 
+> **实现时的调整（第 6 轮）**：`secret.fetch` 由 daemon 发起（runner 与 daemon 之间没有反向通道），值经 runner 的进程环境变量（新 runner，启动即清除）或内存中的控制请求（在跑的 runner）交给 runner，都不落盘；节点的 `env_deny` 不作用于显式下发的凭据。端到端测试用一个唯一值扫描 Hub 与节点写下的全部文件、日志、事件和同步流，确认值不出现。
+
 **凭据库与下发规则（方式 B / C）**
 
 - Hub 用独立的密钥文件（`<hub 数据目录>/secrets.key`，不在数据库里）加密保存，数据库只存密文。GUI 只能写、不能读回明文，只显示"已设置 · 最后更新时间 · 适用范围"。
@@ -368,7 +370,7 @@ profile_assignments(profile_id, scope, scope_id)   -- scope: default | machine_g
 | 3 ✅（真实模型调用待有 key 后验证） | `feat/v0.8-pi-and-cli` | pi 原生驱动（RPC 模式）、命令行模板驱动 | pi 全自动任务跑通并能续接（若支持）；Aider 模板任务跑通 |
 | 4 ✅ | `feat/v0.8-profiles` | 配置档模型、分配、随命令下发、Claude / Codex / ACP / pi / 命令行注入、控制台配置档页、项目 / 目标说明 | 一份配置档套用到机器组后，两台机器上的 Claude 用同一模型和 MCP；改版本后下一回合生效 |
 | 5 ✅（文件面板 `fs.read/fs.write` 与逐工具兼容性测试顺延） | `feat/v0.8-login-terminal` | PTY（Unix / ConPTY）、登录向导、远程终端、二次验证、审计、兼容性测试与能力矩阵 | 在控制台完成一台机器的 `claude auth login`；终端未开启的机器上，按钮不出现且 API 拒绝 |
-| 6 | `feat/v0.8-secrets-handoff` | 凭据库、`secret.fetch`、文件面板、交接 | API Key 不出现在任何磁盘文件、日志或事件中（测试扫描）；交接到另一台机器后新会话带有摘要 |
+| 6 ✅（worktree 并行隔离 §7.4 仍未实现，顺延） | `feat/v0.8-secrets-handoff` | 凭据库、`secret.fetch`、文件面板、交接 | API Key 不出现在任何磁盘文件、日志或事件中（测试扫描）；交接到另一台机器后新会话带有摘要 |
 
 第 1–3 轮解决"接得进来"，第 4–6 轮解决"管得起来"。第 3 轮后可以先发 `v0.8.0-dev` 给少量机器试用。
 

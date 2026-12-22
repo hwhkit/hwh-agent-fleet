@@ -132,6 +132,14 @@ func (s *Server) handleStepUp(w http.ResponseWriter, r *http.Request) {
 
 // ---------------------------------------------------------------- open
 
+// steppedUp reports whether actor passed a second login recently.
+func (s *Server) steppedUp(actor string) bool {
+	s.terms.mu.Lock()
+	defer s.terms.mu.Unlock()
+	at, ok := s.terms.stepUps[actor]
+	return ok && time.Since(at) <= proto.StepUpMinutes*time.Minute
+}
+
 func (s *Server) handleOpenTerminal(w http.ResponseWriter, r *http.Request) {
 	var req proto.OpenTerminalRequest
 	if err := decode(r, &req); err != nil {
@@ -171,14 +179,13 @@ func (s *Server) handleOpenTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	s.terms.mu.Lock()
-	s.terms.init()
-	if at, ok := s.terms.stepUps[a]; !ok || now.Sub(at) > proto.StepUpMinutes*time.Minute {
-		s.terms.mu.Unlock()
+	if !s.steppedUp(a) {
 		writeError(w, &proto.APIError{Code: proto.ErrForbidden, Message: "打开终端前需要再验证一次登录",
 			Details: map[string]any{"reason": "step_up_required"}})
 		return
 	}
+	s.terms.mu.Lock()
+	s.terms.init()
 	for _, x := range s.terms.relays {
 		if x.nodeID != nodeID {
 			continue

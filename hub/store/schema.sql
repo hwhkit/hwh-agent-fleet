@@ -216,3 +216,10 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
   reason TEXT NOT NULL DEFAULT '', exit_code INTEGER, recording TEXT
 );
 CREATE INDEX IF NOT EXISTS terminal_sessions_by_node ON terminal_sessions(node_id, started_at);
+
+-- V0.8 secrets (design §5.3): AES-256-GCM with a key kept outside the
+-- database (secrets.key next to it); the value is never stored in clear.
+CREATE TABLE IF NOT EXISTS secrets (
+  name TEXT PRIMARY KEY, nonce BLOB NOT NULL, ciphertext BLOB NOT NULL,
+  updated_at TEXT NOT NULL, updated_by TEXT NOT NULL DEFAULT ''
+);

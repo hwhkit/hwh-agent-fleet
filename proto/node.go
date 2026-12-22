@@ -302,7 +302,50 @@ const (
 	RPCFsList     RPCMethod = "fs.list"
 	RPCTranscript RPCMethod = "session.transcript"
 	RPCNodeProbe  RPCMethod = "node.probe"
+	// V0.8 (design §5.3–5.4)
+	RPCSecretFetch RPCMethod = "secret.fetch" // node -> hub, capability rpc.secret
+	RPCFsRead      RPCMethod = "fs.read"      // hub -> node, capability rpc.fs_edit
+	RPCFsWrite     RPCMethod = "fs.write"     // hub -> node, capability rpc.fs_edit
 )
+
+// SecretFetchParams asks the hub for secret values at the start of a turn.
+// The hub only answers for names the session's current profile references.
+type SecretFetchParams struct {
+	SessionID string   `json:"session_id"`
+	Names     []string `json:"names"`
+}
+
+type SecretFetchResult struct {
+	Values map[string]string `json:"values"`
+}
+
+// FsReadParams / FsWriteParams: the file panel (design §5.4), limited on the
+// node to allowed_project_roots and the agents' configuration directories.
+type FsReadParams struct {
+	Path string `json:"path"`
+}
+
+type FsFile struct {
+	Path    string    `json:"path"`
+	Content string    `json:"content"`
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"mod_time"`
+	Exists  bool      `json:"exists"`
+}
+
+type FsWriteParams struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+	// ExpectModTime guards against overwriting a newer change; zero = the
+	// file must not exist yet.
+	ExpectModTime *time.Time `json:"expect_mod_time,omitempty"`
+}
+
+// MaxFsFileBytes bounds the file panel (text configuration files).
+const MaxFsFileBytes = 1 << 20
+
+// RPCTimeout is the default wait for an rpc.res.
+const RPCTimeout = DefaultRPCTimeoutSec * time.Second
 
 type RPCRequest struct {
 	Method RPCMethod       `json:"method"`

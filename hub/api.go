@@ -422,6 +422,95 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, v, err)
 }
 
+// Handoff (V0.8 design §7.3).
+func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
+	var req proto.HandoffRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.Handoff(r.Context(), r.PathValue("id"), req, actor(r))
+	if err == nil {
+		for _, sess := range v.Sessions {
+			s.wakeNode(sess.NodeID)
+		}
+	}
+	respond(w, http.StatusCreated, v, err)
+}
+
+// File panel (V0.8 design §5.4): the node decides what may be opened;
+// the hub requires a fresh second login and audits writes.
+func (s *Server) fileNode(w http.ResponseWriter, r *http.Request) *nodeConn {
+	if !s.steppedUp(actor(r)) {
+		writeError(w, &proto.APIError{Code: proto.ErrForbidden, Message: "打开文件前需要再验证一次登录", Details: map[string]any{"reason": "step_up_required"}})
+		return nil
+	}
+	n, err := s.store.GetNode(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return nil
+	}
+	if !hasCap(n.Capabilities, proto.CapRPCFsEdit) {
+		writeError(w, &proto.APIError{Code: proto.ErrPolicyDenied, Message: "这台机器没有开启文件面板（节点 policy.json 的 allow_file_edit）"})
+		return nil
+	}
+	nc := s.liveNode(n.ID)
+	if nc == nil {
+		writeError(w, &proto.APIError{Code: proto.ErrNodeOffline, Message: "这台机器离线"})
+	}
+	return nc
+}
+
+func (s *Server) handleReadFile(w http.ResponseWriter, r *http.Request) {
+	nc := s.fileNode(w, r)
+	if nc == nil {
+		return
+	}
+	var f proto.FsFile
+	err := nc.call(r.Context(), proto.RPCFsRead, proto.FsReadParams{Path: r.URL.Query().Get("path")}, &f)
+	respond(w, http.StatusOK, f, err)
+}
+
+func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {
+	var req proto.FsWriteParams
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	nc := s.fileNode(w, r)
+	if nc == nil {
+		return
+	}
+	var f proto.FsFile
+	err := nc.call(r.Context(), proto.RPCFsWrite, req, &f)
+	if err == nil {
+		_ = s.store.AuditFileWrite(r.Context(), actor(r), nc.nodeID, req.Path, len(req.Content))
+	}
+	respond(w, http.StatusOK, f, err)
+}
+
+// Secrets (V0.8 design §5.3): write-only.
+
+func (s *Server) handleListSecrets(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.ListSecrets(r.Context())
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleSetSecret(w http.ResponseWriter, r *http.Request) {
+	var req proto.SetSecretRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.SetSecret(r.Context(), r.PathValue("name"), req.Value, actor(r))
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
+	err := s.store.DeleteSecret(r.Context(), r.PathValue("name"), actor(r))
+	respond(w, http.StatusOK, map[string]bool{"ok": true}, err)
+}
+
 func (s *Server) handleRetryDispatch(w http.ResponseWriter, r *http.Request) {
 	var req proto.RetryDispatchRequest
 	if r.ContentLength != 0 {

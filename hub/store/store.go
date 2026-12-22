@@ -36,6 +36,7 @@ const SchemaVersion = 1
 type SQLite struct {
 	db    *sql.DB
 	hubID string
+	path  string // database file; secrets.key lives next to it (V0.8)
 
 	mu        sync.Mutex
 	onChange  func()
@@ -80,7 +81,7 @@ func OpenSQLite(ctx context.Context, path string) (*SQLite, error) {
 		db.Close()
 		return nil, err
 	}
-	return &SQLite{db: db, hubID: id}, nil
+	return &SQLite{db: db, hubID: id, path: path}, nil
 }
 
 // ensureHubID returns the database's random identity, creating it once.
@@ -120,6 +121,7 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"goal_groups", "instructions", "TEXT NOT NULL DEFAULT ''"}, // V0.8
 	{"sessions", "profile", "TEXT NOT NULL DEFAULT ''"},         // V0.8
 	{"dispatches", "profile_id", "TEXT NOT NULL DEFAULT ''"},    // V0.8
+	{"sessions", "handoff_from", "TEXT NOT NULL DEFAULT ''"},    // V0.8
 }
 
 // postMigrate runs after addedColumns: DDL that references an added

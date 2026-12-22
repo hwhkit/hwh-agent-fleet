@@ -15,7 +15,7 @@ const S = {
   token: localStorage.getItem("fleet.token") || "",
   user: localStorage.getItem("fleet.user") || "",
   nodes: new Map(), mgroups: new Map(), goals: new Map(), projects: new Map(),
-  sessions: new Map(), approvals: new Map(), profiles: new Map(),
+  sessions: new Map(), approvals: new Map(), profiles: new Map(), secrets: new Map(),
   cursor: 0, hubId: "", ws: null, wsRetry: 0,
   filter: { status: "all", origin: "", node: "", agent: "", project: "", goal: "", mgrp: "", q: "" },
   view: "empty", // empty | session | new
@@ -117,7 +117,7 @@ async function api(method, path, body, headers = {}) {
 // cursor. A reload renders from the cache at once and then fetches only what
 // changed since. The cache belongs to one user on one hub (hub_id) and is
 // wiped on logout or when either differs: conversations can be sensitive.
-const CACHE_VERSION = 2; // V0.8: agent profiles
+const CACHE_VERSION = 3; // V0.8: agent profiles, secrets (names only)
 const CONV_KEEP = 200; // conversations kept, most recently opened first
 let dbp = null;
 function idb() {
@@ -155,7 +155,7 @@ function saveSoon() {
     v: CACHE_VERSION, owner: S.user, hubId: S.hubId, cursor: S.cursor, emergency: S.emergency, savedAt: Date.now(),
     nodes: [...S.nodes.values()], mgroups: [...S.mgroups.values()], goals: [...S.goals.values()],
     projects: [...S.projects.values()], sessions: [...S.sessions.values()], approvals: [...S.approvals.values()],
-    profiles: [...S.profiles.values()],
+    profiles: [...S.profiles.values()], secrets: [...S.secrets.values()],
   }), 800);
 }
 
@@ -166,6 +166,7 @@ async function restoreCache() {
   upsert(S.nodes, c.nodes); upsert(S.mgroups, c.mgroups); upsert(S.goals, c.goals);
   upsert(S.projects, c.projects); upsert(S.sessions, c.sessions); upsert(S.approvals, c.approvals);
   upsert(S.profiles, c.profiles);
+  upsertBy(S.secrets, c.secrets, "name");
   S.emergency = c.emergency;
   S.cursor = c.cursor;
   S.hubId = c.hubId;
@@ -184,6 +185,7 @@ async function saveConversation(id, data) {
 
 // ---------------------------------------------------------------- sync
 function upsert(map, list) { map.clear(); for (const x of list || []) map.set(x.id, x); }
+function upsertBy(map, list, key) { map.clear(); for (const x of list || []) map.set(x[key], x); }
 
 async function loadSnapshot() {
   const snap = await api("GET", "/v1/api/snapshot");
@@ -191,6 +193,7 @@ async function loadSnapshot() {
   upsert(S.nodes, snap.nodes); upsert(S.mgroups, snap.machine_groups); upsert(S.goals, snap.goal_groups);
   upsert(S.projects, snap.projects); upsert(S.sessions, snap.sessions); upsert(S.approvals, snap.approvals);
   upsert(S.profiles, snap.profiles);
+  upsertBy(S.secrets, snap.secrets, "name");
   S.emergency = snap.emergency;
   S.cursor = snap.hub_seq;
   S.hubId = snap.hub_id;
@@ -215,7 +218,7 @@ async function catchUp() {
   render();
 }
 
-const ENTITY_MAP = { node: "nodes", machine_group: "mgroups", goal_group: "goals", project: "projects", session: "sessions", profile: "profiles" };
+const ENTITY_MAP = { node: "nodes", machine_group: "mgroups", goal_group: "goals", project: "projects", session: "sessions", profile: "profiles", secret: "secrets" };
 
 function applyChanges(resp, quiet = false) {
   let touchedSelected = false;
@@ -1140,6 +1143,7 @@ function renderConvoHead() {
       <div class="sub">${statePill(s)}&nbsp; ${esc([nodeName(s.node_id), agentName(s.agent_kind)].join(" · "))}${s.project_id ? ` · <a href="#" data-project="${esc(s.project_id)}">${esc(projectName(s.project_id))}</a>` : s.workdir ? ` · ${esc(s.workdir)}` : ""}</div></div>
     <div class="actions">
       <button data-action="new-here" title="在同一台机器和目录新建任务">${icon("plus")}新建</button>
+      ${s.project_id ? `<button data-action="handoff" title="换一台机器或换一个智能体，带着这个对话的摘要继续">${icon("batch")}交接</button>` : ""}
       ${s.archived ? `<button data-unarchive="${s.id}" title="放回对话列表">取消归档</button>`
         : canArchive(s) ? `<button data-archive="${s.id}" title="从列表中隐藏；有新动态时会自动回来">${icon("archive")}归档</button>` : ""}
     </div>
@@ -1439,6 +1443,8 @@ function renderRail() {
       ["节点", `${nodeName(s.node_id)} · ${node?.presence === "online" ? "在线" : "离线"}`],
       ["智能体", `${agentName(s.agent_kind)}${isObserved(s) ? "" : s.autonomy === "full_auto" ? " · 全自动" : " · 关键节点审批"}`],
       s.profile && ["配置档", s.profile],
+      s.handoff_from && ["交接自", S.sessions.get(s.handoff_from)?.title || s.handoff_from],
+      ...[...S.sessions.values()].filter((x) => x.handoff_from === s.id).map((x) => ["已交接到", `${x.title} · ${nodeName(x.node_id)} · ${agentName(x.agent_kind)}`]),
       ["项目", projectName(s.project_id)],
       ["目录", s.workdir, true],
 
@@ -1478,7 +1484,8 @@ function renderRail() {
         ${(n.agents || []).filter((a) => a.logged_in === false && canLogin(n, a.kind)).map((a) =>
           `<button class="feature" data-login-node="${n.id}" data-login-agent="${esc(a.kind)}">${icon("play")}登录 ${esc(agentName(a.kind))}</button>`).join("")}
         ${nodeCan(n, "term.attach") ? `<button class="feature" data-term-node="${n.id}" ${n.presence === "online" ? "" : "disabled title=\"机器离线\""}>${icon("keyboard")}终端</button>` : ""}
-        ${nodeCan(n, "term.attach") || nodeCan(n, "term.login") ? `<button class="feature" data-term-history="${n.id}">${icon("archive")}终端记录</button>` : ""}</div></section>`;
+        ${nodeCan(n, "term.attach") || nodeCan(n, "term.login") ? `<button class="feature" data-term-history="${n.id}">${icon("archive")}终端记录</button>` : ""}
+        ${nodeCan(n, "rpc.fs_edit") ? `<button class="feature" data-file-node="${n.id}" ${n.presence === "online" ? "" : "disabled"}>${icon("edit")}文件</button>` : ""}</div></section>`;
   } else {
     const online = [...S.nodes.values()].filter((n) => n.presence === "online" && n.admin_state !== "revoked");
     html += `<section><h3>在线机器</h3>${online.length
@@ -1935,7 +1942,7 @@ async function stopDispatch(id) {
 
 // ---------------------------------------------------------------- admin sheet
 let adminTab = "nodes";
-const ADMIN_TABS = { nodes: "节点", agents: "智能体", profiles: "配置档", mgroups: "机器组", goals: "目标组", projects: "项目", enroll: "纳管新机器" };
+const ADMIN_TABS = { nodes: "节点", agents: "智能体", profiles: "配置档", secrets: "凭据", mgroups: "机器组", goals: "目标组", projects: "项目", enroll: "纳管新机器" };
 
 function openAdmin(tab) {
   if (tab) adminTab = tab;
@@ -2153,6 +2160,105 @@ async function downloadCast(id) {
   } catch (e) { toast("下载失败：" + e.message); }
 }
 
+// ---------------------------------------------------------------- handoff
+// Continue a session elsewhere (V0.8 design §7.3): another machine with the
+// same project, and/or another agent. The new session starts with a
+// summary package of this one.
+function openHandoff() {
+  const s = S.sessions.get(S.selected);
+  if (!s) return;
+  const p = S.projects.get(s.project_id);
+  const nodes = (p?.locations || []).map((l) => S.nodes.get(l.node_id)).filter((n) => n && n.admin_state === "active");
+  const dlg = $("#dlg-stepup");
+  const agentsOn = (n) => (n.agents || []).map((a) => a.kind);
+  dlg.innerHTML = `<form class="stepup" id="handoff-form"><h3>交接这个对话</h3>
+    <p class="muted">在另一台机器或用另一个智能体继续。新会话会先拿到交接包：原始任务、各回合摘要、最近的对话和 Git 状态；原机器上没推送的改动不会过去。</p>
+    <label class="field">机器<select name="node">${nodes.map((n) => `<option value="${n.id}" ${n.id === s.node_id ? "selected" : ""}>${esc(n.name)}${n.id === s.node_id ? "（当前）" : ""}${n.presence === "online" ? "" : "（离线）"}</option>`).join("")}</select></label>
+    <label class="field">智能体<select name="agent"></select></label>
+    <label class="field">接下来要做什么<textarea name="instruction" rows="3" required placeholder="例如：在这台机器上跑完整测试并修复失败的用例"></textarea></label>
+    <p class="error" id="handoff-msg"></p>
+    <div class="row"><button type="button" class="quiet" data-stepup-cancel>取消</button><button class="primary" type="submit">交接</button></div></form>`;
+  const form = $("#handoff-form");
+  const fillAgents = () => {
+    const n = S.nodes.get(form.node.value);
+    form.agent.innerHTML = (n ? agentsOn(n) : []).map((k) => `<option value="${esc(k)}" ${k === s.agent_kind ? "selected" : ""}>${esc(agentName(k))}</option>`).join("");
+  };
+  fillAgents();
+  form.node.onchange = fillAgents;
+  dlg.querySelector("[data-stepup-cancel]").onclick = () => dlg.close();
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const agent = form.agent.value;
+    try {
+      const r = await api("POST", `/v1/api/sessions/${s.id}/handoff`, { node_id: form.node.value, agent_kind: agent, instruction: form.instruction.value,
+        autonomy: autoOnly(agentOn(form.node.value, agent)) ? "full_auto" : undefined }, { "Idempotency-Key": uuid() });
+      dlg.close();
+      toast("已交接");
+      if (r.sessions?.[0]) { S.sessions.set(r.sessions[0].id, r.sessions[0]); openSession(r.sessions[0].id); }
+    } catch (e) { $("#handoff-msg").textContent = e.message; }
+  };
+  dlg.showModal();
+}
+
+// ---------------------------------------------------------------- files
+// File panel (V0.8 design §5.4): agent configuration and project notes on a
+// machine whose policy allows it; credential files are never opened.
+let FILE = null; // {nodeId, path, mod_time, exists}
+
+async function openFiles(nodeId) {
+  const n = S.nodes.get(nodeId);
+  if (!n) return;
+  if (Date.now() > S.stepUpUntil - 10000 && !(await stepUp(`编辑 ${n.name} 上的文件，`))) return;
+  const home = n.os === "windows" ? "C:\\Users\\<用户>" : "~";
+  const sep = n.os === "windows" ? "\\" : "/";
+  const picks = [];
+  for (const p of S.projects.values()) for (const l of p.locations || []) if (l.node_id === nodeId) {
+    picks.push([`${p.name} · AGENTS.md`, l.path + sep + "AGENTS.md"], [`${p.name} · CLAUDE.md`, l.path + sep + "CLAUDE.md"]);
+  }
+  const dlg = $("#dlg-term");
+  dlg.innerHTML = `<div class="sheet-head"><h2>文件 · ${esc(n.name)}</h2><button class="quiet" data-action="term-close">关闭</button></div>
+    <div class="sheet-body file-panel">
+      <p class="muted">只能打开这台机器 policy.json 里 allowed_project_roots 下的文件，以及智能体的配置目录（如 ${esc(home)}${sep}.claude）；凭据类文件一律不打开。保存时如果文件在机器上被改过，会提示先重新载入。</p>
+      ${picks.length ? `<div class="chips">${picks.slice(0, 12).map(([label, path]) => `<button type="button" class="chip" data-file-pick="${esc(path)}">${esc(label)}</button>`).join("")}</div>` : ""}
+      <div class="row"><input id="file-path" placeholder="绝对路径" spellcheck="false" style="flex:1"><button data-action="file-load">打开</button></div>
+      <textarea id="file-body" rows="18" spellcheck="false" disabled></textarea>
+      <div class="row"><span class="muted" id="file-status"></span><span style="flex:1"></span><button class="primary" data-action="file-save" disabled id="file-save">保存</button></div>
+    </div>`;
+  dlg.oncancel = null;
+  FILE = { nodeId };
+  dlg.showModal();
+}
+
+async function fileLoad() {
+  const path = $("#file-path")?.value.trim();
+  if (!path || !FILE) return;
+  const st = $("#file-status");
+  try {
+    const f = await api("GET", `/v1/api/nodes/${FILE.nodeId}/files?path=${encodeURIComponent(path)}`);
+    FILE = { nodeId: FILE.nodeId, path, mod_time: f.exists ? f.mod_time : null };
+    $("#file-body").value = f.content || "";
+    $("#file-body").disabled = false;
+    $("#file-save").disabled = false;
+    st.textContent = f.exists ? `${f.size} 字节 · ${new Date(f.mod_time).toLocaleString()}` : "文件不存在，保存时创建";
+  } catch (e) {
+    if (e.details?.reason === "step_up_required") { S.stepUpUntil = 0; if (await stepUp("")) return fileLoad(); return; }
+    st.textContent = e.message;
+    $("#file-body").disabled = true;
+    $("#file-save").disabled = true;
+  }
+}
+
+async function fileSave() {
+  if (!FILE?.path) return;
+  const st = $("#file-status");
+  try {
+    const f = await api("PUT", `/v1/api/nodes/${FILE.nodeId}/files`, { path: FILE.path, content: $("#file-body").value, expect_mod_time: FILE.mod_time || undefined });
+    FILE.mod_time = f.mod_time;
+    st.textContent = `已保存 · ${f.size} 字节`;
+    toast("已保存");
+  } catch (e) { st.textContent = e.message; }
+}
+
 // ---------------------------------------------------------------- profiles
 // Agent profiles (V0.8 design §5.2): edit once, apply by default, machine
 // group, project or goal. The hub merges the layers for each turn; drivers
@@ -2187,6 +2293,7 @@ function profileSummary(b) {
   const env = Object.keys(b.env || {});
   if (env.length) parts.push("环境变量 " + env.join("、"));
   if (b.isolate_user_config) parts.push("隔离本机配置");
+  if ((b.secrets || []).length) parts.push("凭据 " + b.secrets.join("、"));
   return parts.join(" · ") || "（空）";
 }
 
@@ -2205,6 +2312,9 @@ function profileForm(p) {
     <div class="opts"><label class="field">环境变量（每行 KEY=VALUE；节点的 env_deny 仍然生效）<textarea name="env" rows="3" spellcheck="false" placeholder="HTTP_PROXY=http://proxy:3128">${esc(Object.entries(b.env || {}).map(([k, v]) => `${k}=${v}`).join("\n"))}</textarea></label>
       <label class="field">MCP 服务器（JSON）<textarea name="mcp" rows="3" spellcheck="false" placeholder='{"issues": {"command": "issues-mcp", "args": []}}'>${esc(Object.keys(b.mcp_servers || {}).length ? JSON.stringify(b.mcp_servers, null, 1) : "")}</textarea></label></div>
     <label class="field">插件目录（每行一个，机器上的路径；Claude Code）<textarea name="plugins" rows="2" spellcheck="false">${esc((b.plugins || []).join("\n"))}</textarea></label>
+    <label class="field">凭据（每回合开始时在线下发给智能体，作为同名环境变量）${S.secrets.size ? `<div class="chips">${[...S.secrets.values()].map((s) =>
+      `<label class="chip"><input type="checkbox" name="secret" value="${esc(s.name)}" ${(b.secrets || []).includes(s.name) ? "checked" : ""}>${esc(s.name)}</label>`).join("")}</div>`
+      : `<span class="muted">还没有凭据，先在「凭据」页添加</span>`}</label>
     <label class="toggle"><input type="checkbox" name="isolate" ${b.isolate_user_config ? "checked" : ""}>忽略机器上用户自己的全局配置，只用配置档（适合专用构建机，让每台机器行为一致）</label>
     <h4>套用到</h4>
     <label class="toggle"><input type="checkbox" name="as_default" ${has("default", "") ? "checked" : ""}>全部会话（默认）</label>
@@ -2237,6 +2347,7 @@ function profileBody(f) {
     mcp_servers: Object.keys(mcp).length ? mcp : undefined,
     plugins: String(f.get("plugins") || "").split("\n").map((x) => x.trim()).filter(Boolean),
     isolate_user_config: !!f.get("isolate") || undefined,
+    secrets: f.getAll("secret"),
   };
 }
 
@@ -2255,12 +2366,30 @@ async function toggleProfile(id) {
   } catch (e) { toast("操作失败：" + e.message); }
 }
 
+// Secrets (V0.8 design §5.3): write-only; a profile names the ones its
+// agents get, and only machines with accept_secrets receive them.
+function secretList() {
+  const used = (name) => [...S.profiles.values()].filter((p) => !p.archived && (p.body.secrets || []).includes(name)).map((p) => p.name);
+  return `<table><tr><th>名称</th><th>最后更新</th><th>使用它的配置档</th><th></th></tr>${[...S.secrets.values()].sort((a, b) => a.name.localeCompare(b.name)).map((s) =>
+    `<tr><td class="mono">${esc(s.name)}</td><td>${esc(new Date(s.updated_at).toLocaleString())} <span class="muted">${esc(String(s.updated_by || "").replace(/^operator:(user:)?/, ""))}</span></td>
+      <td>${esc(used(s.name).join("、")) || `<span class="muted">未使用</span>`}</td>
+      <td><button class="danger" data-action="secret-delete" data-name="${esc(s.name)}">删除</button></td></tr>`).join("")
+    || `<tr><td colspan="4" class="muted">还没有凭据。</td></tr>`}</table>
+    <form data-form="secret" autocomplete="off"><h4>设置凭据（已有同名的会被替换）</h4>
+      <div class="opts"><label class="field">名称（即智能体看到的环境变量名）<input name="name" required placeholder="ANTHROPIC_API_KEY" spellcheck="false"></label>
+        <label class="field">值（保存后无法再查看）<input name="value" type="password" required autocomplete="new-password"></label></div>
+      <div class="row"><button class="primary">保存</button></div></form>
+    <p class="muted" style="margin:0;font-size:12px">凭据在服务端加密保存，界面只能写、不能读回。在配置档里选择要用的凭据后，每个回合开始时由机器在线取用，只放进智能体进程的环境变量，不写磁盘、不进日志和对话。机器需要在 policy.json 里设置 <code>"accept_secrets": true</code> 才会接收。</p>`;
+}
+
 function adminBody() {
   switch (adminTab) {
     case "agents":
       return agentMatrix();
     case "profiles":
       return profileList();
+    case "secrets":
+      return secretList();
     case "nodes":
       return `<table><tr><th>节点</th><th>系统</th><th>状态</th><th>智能体</th><th>版本</th><th></th></tr>
         ${[...S.nodes.values()].filter((n) => n.admin_state !== "revoked").map((n) => `<tr>
@@ -2324,6 +2453,11 @@ async function submitAdminForm(form) {
   const f = new FormData(form);
   try {
     switch (form.dataset.form) {
+      case "secret": {
+        const name = String(f.get("name")).trim();
+        await api("PUT", `/v1/api/secrets/${encodeURIComponent(name)}`, { value: f.get("value") });
+        break;
+      }
       case "profile": {
         const body = { name: String(f.get("name")).trim(), agent_kind: f.get("agent_kind") || "", body: profileBody(f), assignments: profileAssignments(f) };
         if (form.dataset.id) await api("PATCH", `/v1/api/profiles/${form.dataset.id}`, body);
@@ -2374,8 +2508,10 @@ document.addEventListener("click", (ev) => {
   if (!ev.target.closest("#machine-pop, #machine-btn")) closeMachinePicker();
   if (!ev.target.closest("#chip-pop, [data-chip]")) $("#chip-pop")?.classList.add("hidden");
   if (!ev.target.closest("#mention-pop, #quick-form textarea")) $("#mention-pop")?.classList.add("hidden");
-  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename],[data-goal],[data-goal-new],[data-goal-edit],[data-goal-archive],[data-goal-task],[data-batch],[data-retry],[data-rename],[data-node-rename],[data-node-labels],[data-archive],[data-unarchive],[data-archive-group],[data-profile-edit],[data-profile-archive],[data-proj-instr],[data-goal-instr],[data-login-node],[data-term-node],[data-term-history]");
+  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename],[data-goal],[data-goal-new],[data-goal-edit],[data-goal-archive],[data-goal-task],[data-batch],[data-retry],[data-rename],[data-node-rename],[data-node-labels],[data-archive],[data-unarchive],[data-archive-group],[data-profile-edit],[data-profile-archive],[data-proj-instr],[data-goal-instr],[data-login-node],[data-term-node],[data-term-history],[data-file-node],[data-file-pick]");
   if (!t) return;
+  if (t.dataset.fileNode) return openFiles(t.dataset.fileNode);
+  if (t.dataset.filePick) { $("#file-path").value = t.dataset.filePick; return fileLoad(); }
   if (t.dataset.loginNode) return openTerminal(t.dataset.loginNode, "login", t.dataset.loginAgent);
   if (t.dataset.termNode) return openTerminal(t.dataset.termNode, "shell");
   if (t.dataset.termHistory) return terminalHistory(t.dataset.termHistory);
@@ -2429,6 +2565,12 @@ document.addEventListener("click", (ev) => {
     case "interrupt": case "stop": case "resume": return sessionAction(t.dataset.action);
     case "term-close": if (TERM) return closeTerminal(); return $("#dlg-term").close();
     case "cast": return downloadCast(t.dataset.id);
+    case "secret-delete":
+      if (!confirm(`删除凭据 ${t.dataset.name}？引用它的配置档在下一个回合会因取不到它而失败。`)) return;
+      return api("DELETE", `/v1/api/secrets/${encodeURIComponent(t.dataset.name)}`).then(() => setTimeout(() => openAdmin(), 150)).catch((e) => toast("删除失败：" + e.message));
+    case "handoff": return openHandoff();
+    case "file-load": return fileLoad();
+    case "file-save": return fileSave();
     case "send": return sendFollowUp();
     case "copy": {
       const code = t.closest(".code")?.querySelector("code")?.textContent || "";

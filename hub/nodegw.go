@@ -24,6 +24,8 @@ type nodeConn struct {
 	wmu    sync.Mutex
 	wakeCh chan struct{}
 
+	rpc proto.RPCPending // V0.8: hub -> node calls waiting for rpc.res
+
 	mu       sync.Mutex
 	sentUpTo uint64 // highest cseq written to the socket
 	acked    uint64 // highest cseq acked by the node
@@ -43,6 +45,10 @@ func (nc *nodeConn) send(ctx context.Context, t proto.MsgType, seq, ack uint64, 
 		return err
 	}
 	env.Seq, env.Ack = seq, ack
+	return nc.sendEnv(ctx, env)
+}
+
+func (nc *nodeConn) sendEnv(ctx context.Context, env proto.Envelope) error {
 	b, err := env.Marshal()
 	if err != nil {
 		return err
@@ -98,6 +104,7 @@ func (s *Server) handleNodeConnect(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("node connected", "node", nc.nodeID, "daemon", auth.DaemonVersion, "last_cseq", auth.LastCseq)
 
 	err = nc.run(ctx)
+	nc.rpc.FailAll(&proto.APIError{Code: proto.ErrNodeOffline, Message: "node disconnected"})
 	s.closeNodeTerminals(nc.nodeID)
 	if s.unregister(nc) {
 		if perr := s.store.SetPresence(context.Background(), nc.nodeID, proto.PresenceOffline); perr != nil {
@@ -228,6 +235,13 @@ func (nc *nodeConn) readLoop(ctx context.Context) error {
 			if err := nc.send(ctx, proto.MsgPong, 0, 0, nil); err != nil {
 				return err
 			}
+		case proto.MsgRPCRes:
+			var res proto.RPCResponse
+			if env.Decode(&res) == nil {
+				nc.rpc.Deliver(env.Corr, res)
+			}
+		case proto.MsgRPCReq:
+			go nc.serveRPC(ctx, env) // V0.8: node -> hub (secret.fetch)
 		case proto.MsgTermData, proto.MsgTermClose:
 			nc.s.termFromNode(nc, env) // V0.8 terminals: best effort, never fails the link
 		case proto.MsgAck, proto.MsgPong:

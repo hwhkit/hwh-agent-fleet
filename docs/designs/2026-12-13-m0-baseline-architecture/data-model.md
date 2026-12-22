@@ -102,6 +102,9 @@ erDiagram
 ### AgentProfile（V0.8）
 `id(prof_), name, agent_kind（空 = 全部智能体）, version, body{model, instructions, mcp_servers{名称:{command,args,env}}, env, plugins[], isolate_user_config}, assignments[{scope: default|machine_group|project|goal_group, scope_id}], archived`。表 `agent_profiles`、`profile_assignments`；改 `body` 时 `version` 加一。API：`GET/POST /v1/api/profiles`、`PATCH /v1/api/profiles/{id}`；快照带 `profiles`，同步流实体 `profile`。`Project` 与 `GoalGroup` 新增 `instructions`（`PATCH` 可改），`Session` 新增 `profile`（最近一回合用的配置档，如"构建机 v3 + 项目说明"），`Dispatch` 新增 `profile_id`（派发层配置档）。合并规则见 V0.8 设计 §5.2。
 
+### Secret / 交接 / 终端记录（V0.8）
+`secrets(name, nonce, ciphertext, updated_at, updated_by)`：密文，密钥在 `secrets.key`。同步流实体 `secret` 只带名称和时间。`Session.handoff_from`：交接来源。`terminal_sessions(id, node_id, operator, kind, agent_kind, started_at, ended_at, reason, exit_code, recording)`：终端与登录向导记录，shell 的 asciicast 录制在 `recording`，30 天后清理。
+
 ### Change（同步流）
 `hub_seq(全局单调), entity(node|session|...), entity_id, op(upsert|delete), data(快照), ts`
 
@@ -121,5 +124,7 @@ erDiagram
 | `env_deny` | `["FLEET_ADMIN_TOKEN", "AGENT_FLEET_ENROLL_TOKEN"]` | runner 与 Agent 不继承的环境变量名，支持 `AWS_*`、`*_SECRET` 这类通配（Windows 不区分大小写）；显式写 `[]` 关闭过滤 |
 | `allow_terminal` | `false` | V0.8：控制台可打开这台机器的远程终端（daemon 运行用户的完整权限，不限目录） |
 | `allow_agent_login` | `true` | V0.8：控制台可在 PTY 里运行智能体自己的登录命令（登录向导） |
+| `accept_secrets` | `false` | V0.8：接收 Hub 下发的凭据（在线拉取、只进智能体进程环境变量）。环境变量过滤 `env_deny` 不作用于这些显式下发的凭据 |
+| `allow_file_edit` | `false` | V0.8：控制台文件面板可读写 `allowed_project_roots` 与智能体配置目录内的文本文件（凭据类文件除外）；未设 `allowed_project_roots` 时只有智能体配置目录 |
 | `agents` | 空 | V0.8：用已注册驱动定义更多智能体（`AgentSpec`，见 adapters.md）；只有本地策略能写命令行。`gated_env` / `full_auto_env` 按自治档位给智能体加环境变量；`cli` 驱动用 `cli`（`first` / `resume` / `prompt_via` / `non_repo` / `login_required`） |
 | `agent_options` | — | 按 Agent 传递参数，例如 `{"claude_code": {"full_auto_mode": "acceptEdits", "allowed_tools": "Read,Grep"}}` |解析在 Hub 派发时完成，节点在接受时再次封顶校验。

@@ -50,6 +50,7 @@ type Daemon struct {
 	inv       atomic.Pointer[proto.InventoryBody] // cached; sent in hello.auth
 	invKick   chan struct{}                       // re-detect agents now (e.g. after a turn)
 	terms     *termManager                        // V0.8 login wizard and remote shell
+	link      atomic.Pointer[link]                // current hub link, for node -> hub RPC
 }
 
 // New loads an enrolled daemon's state from disk.
@@ -167,6 +168,12 @@ func (d *Daemon) capabilities() []proto.Capability {
 	}
 	if d.policy.AgentLoginAllowed() {
 		caps = append(caps, proto.CapAgentLogin)
+	}
+	if d.policy.AcceptSecrets {
+		caps = append(caps, proto.CapRPCSecret)
+	}
+	if d.policy.AllowFileEdit {
+		caps = append(caps, proto.CapRPCFsEdit)
 	}
 	return caps
 }

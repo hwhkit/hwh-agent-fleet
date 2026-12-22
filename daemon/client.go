@@ -67,6 +67,7 @@ type link struct {
 	d   *Daemon
 	ws  *websocket.Conn
 	wmu sync.Mutex
+	rpc proto.RPCPending // V0.8: node -> hub calls (secret.fetch)
 }
 
 func (l *link) send(ctx context.Context, t proto.MsgType, seq, ack uint64, payload any) error {
@@ -75,6 +76,10 @@ func (l *link) send(ctx context.Context, t proto.MsgType, seq, ack uint64, paylo
 		return err
 	}
 	env.Seq, env.Ack = seq, ack
+	return l.sendEnv(ctx, env)
+}
+
+func (l *link) sendEnv(ctx context.Context, env proto.Envelope) error {
 	b, err := env.Marshal()
 	if err != nil {
 		return err
@@ -160,6 +165,11 @@ func (d *Daemon) connectOnce(ctx context.Context) (time.Duration, error) {
 	defer stop()
 	d.terms.setLink(l)
 	defer d.terms.setLink(nil)
+	d.link.Store(l)
+	defer func() {
+		d.link.CompareAndSwap(l, nil)
+		l.rpc.FailAll(&proto.APIError{Code: proto.ErrNodeOffline, Message: "hub connection lost"})
+	}()
 	errc := make(chan error, 2)
 	go func() { errc <- l.readLoop(ctx) }()
 	go func() { errc <- l.writeLoop(ctx, ok.ResumeEseq) }()
@@ -213,6 +223,13 @@ func (l *link) readLoop(ctx context.Context) error {
 			if err := l.send(ctx, proto.MsgPong, 0, 0, nil); err != nil {
 				return err
 			}
+		case proto.MsgRPCRes:
+			var res proto.RPCResponse
+			if env.Decode(&res) == nil {
+				l.rpc.Deliver(env.Corr, res)
+			}
+		case proto.MsgRPCReq:
+			go l.serveRPC(ctx, env) // V0.8: fs.read / fs.write
 		case proto.MsgTermOpen, proto.MsgTermInput, proto.MsgTermResize, proto.MsgTermAck, proto.MsgTermClose:
 			d.terms.handle(env) // V0.8; never blocks the read loop for long
 		default:

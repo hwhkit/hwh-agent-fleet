@@ -95,7 +95,7 @@ sequenceDiagram
 | **可靠指令流** | `cmd` | Hub→Node | at-least-once，按 `seq` 有序，节点按 `command_id` 幂等 |
 | **可靠事件流** | `evt` | Node→Hub | at-least-once，按 `seq` 有序，Hub 按 `event_id` 幂等 |
 | 纯确认 | `ack` | 双向 | 无载荷，只携带 `ack` 字段（无数据可捎带时使用） |
-| RPC | `rpc.req` `rpc.res` | Hub→Node 请求 | 仅在线可用，有超时，不排队 |
+| RPC | `rpc.req` `rpc.res` | Hub→Node 请求；V0.8 起也有 Node→Hub（`secret.fetch`） | 仅在线可用，有超时，不排队 |
 | 实时流 | `term.open` `term.data` `term.input` `term.resize` `term.close` `term.ack` `metrics` | 双向 | 尽力而为，不落库。V0.8 终端（能力 `term.attach` = 远程 shell，`term.login` = 登录向导）：Hub 发 `term.open{term_id, kind: shell\|login, agent_kind?, cols, rows, operator}`；节点先回一条空的 `term.data` 表示已启动，之后 `term.data{term_id, data(base64)}` 每块不超过 32 KiB，未被 `term.ack{term_id, bytes}` 确认的输出不超过 256 KiB（Hub 在浏览器收下后才确认，端到端流控）；`term.input` / `term.resize` 由 Hub 发出；任一方 `term.close{term_id, reason, exit_code?, opened}` 结束。状态机见 `TerminalMachine` |
 
 ### 4.2 可靠流规则（核心）
@@ -252,3 +252,13 @@ sequenceDiagram
 | `GET /v1/api/terminals/{id}/ws?ticket=` | WebSocket，票据一次性、60 秒内有效。控制台发 `{type: input\|resize\|close}`，收 `{type: opened\|output(data base64)\|closed(reason, exit_code)}` |
 | `GET /v1/api/terminals?node=` | 终端与登录向导记录（审计用） |
 | `GET /v1/api/terminals/{id}/cast` | shell 的 asciicast v2 录制（保留 30 天；登录向导不录制） |
+
+## V0.8 凭据、交接与文件面板（设计 §5.3、§5.4、§7.3）
+
+| 接口 / 消息 | 说明 |
+|---|---|
+| `GET /v1/api/secrets` · `PUT /v1/api/secrets/{name}{value}` · `DELETE …` | 凭据只写不读：列表只有名称、更新时间、更新者；Hub 用 `secrets.key`（与数据库同目录，不在库内）做 AES-256-GCM 加密，名称作为附加数据 |
+| 配置档 `body.secrets[]` | 只列名称。命令里只带名称 |
+| `rpc.req secret.fetch{session_id, names}`（节点 → Hub，能力 `rpc.secret` = 节点策略 `accept_secrets`） | 回合开始时在线拉取。Hub 只为"该节点上的这个会话、其当前生效配置档引用的名称"返回值，每次写审计（不含值）。daemon 不落盘：新 runner 经进程环境变量 `AGENT_FLEET_SECRETS` 拿到（runner 启动即清除），在跑的 runner 经内存中的控制请求拿到；只把配置档列出的名称放进智能体的环境变量 |
+| `POST /v1/api/sessions/{id}/handoff{node_id?, agent_kind?, instruction, autonomy?}` | 在另一台机器和 / 或另一个智能体上新建会话，首条提示 = 交接包（原始任务、各回合摘要、最近对话、Git 状态，带 `=== HANDOFF PACKAGE ===` 分隔）+ 新指令；新会话 `handoff_from` 指向原会话，同一目标 |
+| `GET /v1/api/nodes/{id}/files?path=` · `PUT …/files{path, content, expect_mod_time?}`（`rpc.req fs.read / fs.write`，能力 `rpc.fs_edit` = 节点策略 `allow_file_edit`） | 需要二次验证。节点只允许 `allowed_project_roots` 和智能体配置目录内的文本文件（≤ 1 MiB），解析符号链接后再判断；凭据类文件名一律拒绝；写入原子替换，`expect_mod_time` 不符返回 409。Hub 审计写入（路径、大小） |

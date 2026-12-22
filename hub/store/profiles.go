@@ -331,6 +331,9 @@ func (t *txn) profileFor(n proto.Node, in profileInput) (ep *proto.EffectiveProf
 	if !nodeHasCap(n, proto.CapProfile) {
 		return nil, "这台机器的 daemon 版本过旧，配置档不会生效（" + ep.Label() + "）", nil
 	}
+	if len(ep.Body.Secrets) > 0 && !nodeHasCap(n, proto.CapRPCSecret) {
+		return ep, "这台机器没有开启 accept_secrets：配置档需要的凭据（" + strings.Join(ep.Body.Secrets, "、") + "）不会下发，任务会被拒绝", nil
+	}
 	return ep, "", nil
 }
 

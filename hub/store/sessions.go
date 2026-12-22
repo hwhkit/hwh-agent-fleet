@@ -14,7 +14,7 @@ import (
 
 const sessionCols = `id, node_id, project_id, agent_kind, goal_group_id, dispatch_id, origin, title, state,
 	state_version, autonomy, native_session_id, workdir, worktree, last_turn_outcome, summary, unread, usage,
-	created_at, updated_at, git_summary, archived, profile`
+	created_at, updated_at, git_summary, archived, profile, handoff_from`
 
 func scanSession(r scanner) (proto.Session, error) {
 	var s proto.Session
@@ -22,7 +22,7 @@ func scanSession(r scanner) (proto.Session, error) {
 	var created, updated string
 	err := r.Scan(&s.ID, &s.NodeID, &s.ProjectID, &s.AgentKind, &goal, &dsp, &s.Origin, &s.Title, &s.State,
 		&s.StateVersion, &s.Autonomy, &native, &s.Workdir, &wt, &s.LastTurnOutcome, &s.Summary, &s.Unread, &usage,
-		&created, &updated, &git, &s.Archived, &s.Profile)
+		&created, &updated, &git, &s.Archived, &s.Profile, &s.HandoffFrom)
 	if err != nil {
 		return s, err
 	}
@@ -52,10 +52,10 @@ func (t *txn) session(id string) (proto.Session, error) {
 }
 
 func (t *txn) insertSession(s proto.Session) error {
-	_, err := t.exec(`INSERT INTO sessions(`+sessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := t.exec(`INSERT INTO sessions(`+sessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.ID, s.NodeID, s.ProjectID, s.AgentKind, nullStr(s.GoalGroupID), nullStr(s.DispatchID), s.Origin, s.Title,
 		s.State, s.StateVersion, s.Autonomy, nullStr(s.NativeSessionID), s.Workdir, nil, s.LastTurnOutcome,
-		s.Summary, s.Unread, nil, s.CreatedAt.Format(time.RFC3339Nano), s.UpdatedAt.Format(time.RFC3339Nano), nil, s.Archived, s.Profile)
+		s.Summary, s.Unread, nil, s.CreatedAt.Format(time.RFC3339Nano), s.UpdatedAt.Format(time.RFC3339Nano), nil, s.Archived, s.Profile, s.HandoffFrom)
 	if err != nil {
 		return err
 	}
@@ -85,9 +85,9 @@ func (t *txn) saveSessionAt(s *proto.Session, at time.Time) error {
 		usage = mustJSON(s.Usage)
 	}
 	_, err := t.exec(`UPDATE sessions SET state = ?, state_version = ?, native_session_id = ?, workdir = ?, worktree = ?,
-		last_turn_outcome = ?, summary = ?, unread = ?, usage = ?, title = ?, updated_at = ?, git_summary = ?, archived = ?, profile = ? WHERE id = ?`,
+		last_turn_outcome = ?, summary = ?, unread = ?, usage = ?, title = ?, updated_at = ?, git_summary = ?, archived = ?, profile = ?, handoff_from = ? WHERE id = ?`,
 		s.State, s.StateVersion, nullStr(s.NativeSessionID), s.Workdir, wt, s.LastTurnOutcome, s.Summary, s.Unread,
-		usage, s.Title, s.UpdatedAt.Format(time.RFC3339Nano), git, s.Archived, s.Profile, s.ID)
+		usage, s.Title, s.UpdatedAt.Format(time.RFC3339Nano), git, s.Archived, s.Profile, s.HandoffFrom, s.ID)
 	if err != nil {
 		return err
 	}

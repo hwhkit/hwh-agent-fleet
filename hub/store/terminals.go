@@ -37,6 +37,13 @@ func (s *SQLite) AuditTerminalOpened(ctx context.Context, actor, nodeID, termID 
 	})
 }
 
+// AuditFileWrite records a file panel write (path and size, not content).
+func (s *SQLite) AuditFileWrite(ctx context.Context, actor, nodeID, path string, size int) error {
+	return s.tx(ctx, func(t *txn) error {
+		return t.audit(actor, "file.written", proto.EntityNode, nodeID, map[string]any{"path": path, "bytes": size})
+	})
+}
+
 // AuditStepUp records a successful second login.
 func (s *SQLite) AuditStepUp(ctx context.Context, actor string) error {
 	return s.tx(ctx, func(t *txn) error { return t.audit(actor, "operator.step_up", "", "", nil) })

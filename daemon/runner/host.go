@@ -69,14 +69,21 @@ type host struct {
 	inFlight    bool
 	ctl         chan adapters.Control
 	stopReq     bool
-	exiting     bool // idle exit decided: refuse new turns so none is lost
+	exiting     bool              // idle exit decided: refuse new turns so none is lost
+	secrets     map[string]string // V0.8: values for the profile's secrets, memory only
 	wakeCh      chan struct{}
 	done        chan struct{}
 	closeDoneFn sync.Once
 }
 
 func newHost(dir, sock string, log *slog.Logger) (*host, error) {
-	h := &host{dir: dir, sock: sock, log: log, wakeCh: make(chan struct{}, 1), done: make(chan struct{})}
+	h := &host{dir: dir, sock: sock, log: log, wakeCh: make(chan struct{}, 1), done: make(chan struct{}), secrets: map[string]string{}}
+	// Secrets arrive in one environment variable; take them out of the
+	// environment at once so nothing else inherits them wholesale.
+	if v, ok := os.LookupEnv(SecretsEnv); ok {
+		_ = json.Unmarshal([]byte(v), &h.secrets)
+		_ = os.Unsetenv(SecretsEnv)
+	}
 	if err := ReadJSON(filepath.Join(dir, SpecFile), &h.spec); err != nil {
 		return nil, fmt.Errorf("spec: %w", err)
 	}
@@ -228,7 +235,15 @@ func (h *host) runTurn(t turnReq) {
 	if note := profileNote(prev, prof); note != "" {
 		h.recordLocked(proto.EvtSessionMessage, t.id, proto.SessionMessageBody{TurnID: t.id, Role: proto.RoleSystem, Tool: "profile", Text: note})
 	}
-	_ = WriteJSONAtomic(filepath.Join(h.dir, ProfileFile), prof)
+	_ = WriteJSONAtomic(filepath.Join(h.dir, ProfileFile), prof) // names only, never secret values
+	var secretEnv []string
+	if prof != nil {
+		for _, name := range prof.Body.Secrets {
+			if v, ok := h.secrets[name]; ok {
+				secretEnv = append(secretEnv, name+"="+v)
+			}
+		}
+	}
 	h.mu.Unlock()
 
 	env := h.spec.Env
@@ -242,6 +257,9 @@ func (h *host) runTurn(t turnReq) {
 		for _, k := range keys {
 			env = append(env, k+"="+prof.Body.Env[k])
 		}
+	}
+	if len(secretEnv) > 0 {
+		env = append(append([]string{}, env...), secretEnv...)
 	}
 	spec := adapters.TurnSpec{SessionID: h.spec.SessionID, TurnID: t.id, Workdir: h.spec.Workdir, Prompt: t.text,
 		Autonomy: h.spec.Autonomy, NativeSessionID: native, Env: env, Options: h.spec.AgentOptions,
@@ -391,6 +409,9 @@ func (h *host) handle(req ControlRequest) ControlResponse {
 			return fail(fmt.Sprintf("session is %s; cannot accept a follow-up", h.meta.State))
 		}
 		h.queued = &turnReq{id: req.TurnID, text: req.Text, profile: req.Profile}
+		for k, v := range req.Secrets {
+			h.secrets[k] = v
+		}
 		h.wake()
 	case OpInterrupt:
 		if h.inFlight {

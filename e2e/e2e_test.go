@@ -6,10 +6,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -157,10 +159,18 @@ func TestEndToEnd(t *testing.T) {
 			time.Sleep(250 * time.Millisecond)
 		}
 	}()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if testing.Verbose() {
-		log = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// Logs go to a file under root as well, so the secrets scan (V0.8)
+	// covers them.
+	logFile, err := os.Create(filepath.Join(root, "hub-and-daemon.log"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer logFile.Close()
+	var logW io.Writer = logFile
+	if testing.Verbose() {
+		logW = io.MultiWriter(logFile, os.Stderr)
+	}
+	log := slog.New(slog.NewTextHandler(logW, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	// --- hub
 	ctx := context.Background()
@@ -265,8 +275,11 @@ func TestEndToEnd(t *testing.T) {
 	exe, _ := os.Executable()
 	// allowed_agents keeps the test hermetic: agents really installed on this
 	// machine (the built-in catalog) are not detected.
-	pol, _ := json.Marshal(daemon.Policy{MaxAutonomy: proto.AutonomyFullAuto,
-		AllowedAgents: []proto.AgentKind{fake.Kind, fakeAuto, acpFake, piFake, cliFake}, Agents: []adapters.AgentSpec{
+	// V0.8 round 6: this node accepts secrets and opens the file panel
+	// under root.
+	pol, _ := json.Marshal(daemon.Policy{MaxAutonomy: proto.AutonomyFullAuto, AcceptSecrets: true, AllowFileEdit: true,
+		AllowedProjectRoots: []string{root},
+		AllowedAgents:       []proto.AgentKind{fake.Kind, fakeAuto, acpFake, piFake, cliFake}, Agents: []adapters.AgentSpec{
 			{Kind: fakeAuto, Name: "Fake Auto", Driver: "fake", Args: []string{"no_resume"}, MaxAutonomy: proto.AutonomyFullAuto},
 			{Kind: acpFake, Name: "ACP Fake", Driver: proto.DriverACP, Command: exe, Args: []string{"acp-fake"}},
 			{Kind: piFake, Name: "pi Fake", Driver: "pi", Command: exe, Args: []string{"pi-fake"}, Version: []string{"--version"},
@@ -347,6 +360,7 @@ func TestEndToEnd(t *testing.T) {
 	checkPiAndCLI(t, e, nodeView, reqFor)
 	checkProfiles(t, e, grp.ID, proj.ID, reqFor)
 	checkTerminals(t, e, cfg.NodeID, reqFor("refresh the inventory"))
+	checkSecretsHandoffFiles(t, e, cfg.NodeID, grp.ID, work, reqFor)
 
 	// 3. Follow-up turn on the same native session. The agent was logged in
 	// meanwhile; the end of the turn re-detects agents (V0.7.1), so the
@@ -589,7 +603,7 @@ func TestEndToEnd(t *testing.T) {
 
 	var es proto.EmergencyState
 	e.do("POST", "/v1/api/emergency-stop", proto.EmergencyStopRequest{Engaged: true, Reason: "drill"}, &es)
-	if !es.Engaged || es.Stopped != 8 { // s1, s3, the fake_auto, ACP, pi, CLI, profile and terminal-step sessions are idle
+	if !es.Engaged || es.Stopped != 10 { // s1, s3 and the V0.8 sessions (fake_auto, ACP, pi, CLI, profile, terminal, secrets, handoff) are idle
 		t.Fatalf("emergency: %+v", es)
 	}
 	e.waitState(s1.ID, proto.SessionStopped)
@@ -854,6 +868,145 @@ func checkProfiles(t *testing.T, e *env, groupID, projectID string, req func(str
 	e.do("PATCH", "/v1/api/projects/"+projectID, proto.UpdateProjectRequest{Instructions: &empty}, &proto.Project{})
 	archived := true
 	e.do("PATCH", "/v1/api/profiles/"+prof.ID, proto.UpdateProfileRequest{Archived: &archived}, &proto.AgentProfile{})
+}
+
+// checkSecretsHandoffFiles covers V0.8 round 6.
+//   - A secret set on the hub and named by a profile reaches the agent's
+//     environment on every turn (fresh runner and live runner), and its
+//     value appears in no file the hub or the node wrote, no log, no event,
+//     and not in the change feed.
+//   - A handoff opens a new session that starts with the package.
+//   - The file panel reads and writes inside the allowed roots only and
+//     refuses credential files.
+func checkSecretsHandoffFiles(t *testing.T, e *env, nodeID, groupID, work string, req func(string) func(proto.AgentKind, proto.Autonomy) proto.CreateDispatchRequest) {
+	t.Helper()
+	secret := "sk-fleet-test-" + proto.NewMsgID() + proto.NewMsgID()
+	sum := sha256.Sum256([]byte(secret))
+	want := fmt.Sprintf("[secret=%d:%x]", len(secret), sum[:4])
+	e.do("PUT", "/v1/api/secrets/FLEET_TEST_SECRET", proto.SetSecretRequest{Value: secret}, &proto.Secret{})
+	if code, _ := e.doError("PUT", "/v1/api/secrets/bad-name", proto.SetSecretRequest{Value: "x"}); code != http.StatusBadRequest {
+		t.Fatalf("bad secret name: %d", code)
+	}
+	var prof proto.AgentProfile
+	e.do("POST", "/v1/api/profiles", proto.CreateProfileRequest{Name: "带凭据", AgentKind: fake.Kind,
+		Body:        proto.ProfileBody{Secrets: []string{"FLEET_TEST_SECRET"}},
+		Assignments: []proto.ProfileAssignment{{Scope: proto.ScopeMachineGroup, ScopeID: groupID}}}, &prof)
+
+	var resp proto.CreateDispatchResponse
+	e.do("POST", "/v1/api/dispatches", req("whoami with a secret")(fake.Kind, proto.AutonomyFullAuto), &resp)
+	s := e.waitState(resp.Sessions[0].ID, proto.SessionIdle)
+	if !strings.Contains(s.Summary, want) {
+		t.Fatalf("secret not delivered on the first turn: %q", s.Summary)
+	}
+	follow := func(text string) proto.Session {
+		var tr proto.Turn
+		e.do("POST", "/v1/api/sessions/"+s.ID+"/messages", proto.SendMessageRequest{Text: text}, &tr)
+		e.waitTurn(s.ID, tr.ID)
+		return e.waitState(s.ID, proto.SessionIdle)
+	}
+	if got := follow("whoami on the live runner"); !strings.Contains(got.Summary, want) {
+		t.Fatalf("secret not delivered to the live runner: %q", got.Summary)
+	}
+	time.Sleep(4 * time.Second) // the runner exits; the next turn starts a new one
+	if got := follow("whoami on a new runner"); !strings.Contains(got.Summary, want) {
+		t.Fatalf("secret not delivered to a new runner: %q", got.Summary)
+	}
+
+	// Handoff to another agent on the same machine.
+	var ho proto.CreateDispatchResponse
+	e.do("POST", "/v1/api/sessions/"+s.ID+"/handoff", proto.HandoffRequest{AgentKind: fakeAuto, Instruction: "continue please",
+		Autonomy: proto.AutonomyFullAuto}, &ho)
+	h := e.waitState(ho.Sessions[0].ID, proto.SessionIdle)
+	if h.HandoffFrom != s.ID || !strings.HasPrefix(h.Title, "交接：") || h.AgentKind != fakeAuto ||
+		!strings.Contains(h.Summary, "=== HANDOFF PACKAGE") || !strings.Contains(h.Summary, "Original task:\nwhoami with a secret") ||
+		!strings.Contains(h.Summary, "New instruction:\ncontinue please") {
+		t.Fatalf("handoff session: %+v", h)
+	}
+	if code, _ := e.doError("POST", "/v1/api/sessions/"+s.ID+"/handoff", proto.HandoffRequest{Instruction: "same place"}); code != http.StatusBadRequest {
+		t.Fatalf("handoff to the same machine and agent: %d", code)
+	}
+	// Archive the profile so later steps run without it.
+	yes := true
+	e.do("PATCH", "/v1/api/profiles/"+prof.ID, proto.UpdateProfileRequest{Archived: &yes}, &proto.AgentProfile{})
+
+	// The scan: the value is nowhere on disk, in logs, events or the feed.
+	var msgs []proto.EventPayload
+	e.do("GET", "/v1/api/sessions/"+s.ID+"/messages", nil, &msgs)
+	feed := e.raw("GET", "/v1/api/sync?after=0&limit=10000")
+	snap := e.raw("GET", "/v1/api/snapshot")
+	secrets := e.raw("GET", "/v1/api/secrets")
+	for name, body := range map[string]string{"messages": mustJSONString(msgs), "change feed": feed, "snapshot": snap, "secret list": secrets} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("the secret value leaked into the %s", name)
+		}
+	}
+	if !strings.Contains(secrets, "FLEET_TEST_SECRET") {
+		t.Fatalf("secret list: %s", secrets)
+	}
+	scanned := 0
+	_ = filepath.WalkDir(e.root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil // a file a runner still holds open on Windows
+		}
+		scanned++
+		if bytes.Contains(b, []byte(secret)) {
+			t.Errorf("the secret value is in %s", p)
+		}
+		return nil
+	})
+	if scanned < 10 {
+		t.Fatalf("scanned only %d files", scanned)
+	}
+
+	// File panel (step-up from checkTerminals is still fresh).
+	notes := filepath.Join(work, "notes-for-agents.md")
+	var f proto.FsFile
+	e.do("GET", "/v1/api/nodes/"+nodeID+"/files?path="+url.QueryEscape(notes), nil, &f)
+	if f.Exists {
+		t.Fatalf("new file: %+v", f)
+	}
+	e.do("PUT", "/v1/api/nodes/"+nodeID+"/files", proto.FsWriteParams{Path: notes, Content: "# 说明\n"}, &f)
+	if !f.Exists || f.Content != "# 说明\n" {
+		t.Fatalf("written: %+v", f)
+	}
+	if code, apiErr := e.doError("PUT", "/v1/api/nodes/"+nodeID+"/files", proto.FsWriteParams{Path: notes, Content: "stale"}); code != http.StatusConflict {
+		t.Fatalf("write without the current mod time: %d %+v", code, apiErr)
+	}
+	mt := f.ModTime
+	e.do("PUT", "/v1/api/nodes/"+nodeID+"/files", proto.FsWriteParams{Path: notes, Content: "# 说明 v2\n", ExpectModTime: &mt}, &f)
+	if b, _ := os.ReadFile(notes); string(b) != "# 说明 v2\n" {
+		t.Fatalf("file on disk: %q", b)
+	}
+	outside := filepath.Join(filepath.Dir(e.root), "outside-"+proto.NewMsgID()+".txt")
+	for _, p := range []string{outside, filepath.Join(work, ".env"), filepath.Join(work, "deploy-token.txt")} {
+		if code, apiErr := e.doError("GET", "/v1/api/nodes/"+nodeID+"/files?path="+url.QueryEscape(p), nil); code != http.StatusForbidden {
+			t.Fatalf("%s must be refused: %d %+v", p, code, apiErr)
+		}
+	}
+	os.Remove(notes)
+}
+
+func mustJSONString(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// raw returns a GET response body as text.
+func (e *env) raw(method, path string) string {
+	e.t.Helper()
+	req, _ := http.NewRequest(method, e.url+path, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return string(b)
 }
 
 // loginFake is an agent login command: it shows a link, asks for the code

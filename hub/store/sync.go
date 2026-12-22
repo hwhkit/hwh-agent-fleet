@@ -68,6 +68,9 @@ func (s *SQLite) Snapshot(ctx context.Context) (proto.Snapshot, error) {
 	if snap.Profiles, err = s.ListProfiles(ctx); err != nil {
 		return snap, err
 	}
+	if snap.Secrets, err = s.ListSecrets(ctx); err != nil {
+		return snap, err
+	}
 	if snap.Projects, err = s.ListProjects(ctx); err != nil {
 		return snap, err
 	}

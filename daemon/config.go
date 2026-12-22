@@ -34,10 +34,19 @@ type Policy struct {
 	AllowTerminal       bool              `json:"allow_terminal"`        // V0.8: remote shell from the console (off by default)
 	// AllowAgentLogin (V0.8): the console may run an agent's own login
 	// command in a PTY (the login wizard). nil means allowed.
-	AllowAgentLogin *bool                                 `json:"allow_agent_login,omitempty"`
-	MaxConcurrent   int                                   `json:"max_concurrent_sessions"` // 0 = unlimited
-	AgentOptions    map[proto.AgentKind]map[string]string `json:"agent_options,omitempty"` // e.g. claude_code.full_auto_mode
-	ExtraPaths      []string                              `json:"extra_paths,omitempty"`   // prepended to PATH; ~ and $VARS expand
+	AllowAgentLogin *bool `json:"allow_agent_login,omitempty"`
+	// AcceptSecrets (V0.8): agent profiles may hand this node's agents
+	// secrets stored on the hub (fetched online per turn, never written to
+	// disk). Off by default.
+	AcceptSecrets bool `json:"accept_secrets,omitempty"`
+	// AllowFileEdit (V0.8): the console's file panel may read and write
+	// files under allowed_project_roots and the agents' configuration
+	// directories. Off by default; an explicit exception to "the daemon
+	// writes only its own directories".
+	AllowFileEdit bool                                  `json:"allow_file_edit,omitempty"`
+	MaxConcurrent int                                   `json:"max_concurrent_sessions"` // 0 = unlimited
+	AgentOptions  map[proto.AgentKind]map[string]string `json:"agent_options,omitempty"` // e.g. claude_code.full_auto_mode
+	ExtraPaths    []string                              `json:"extra_paths,omitempty"`   // prepended to PATH; ~ and $VARS expand
 	// EnvDeny lists environment variable names (shell globs such as "AWS_*"
 	// or "*_SECRET") that runners and agents never inherit from the daemon.
 	// nil means DefaultEnvDeny; an explicit [] disables filtering.

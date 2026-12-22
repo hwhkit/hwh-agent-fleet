@@ -169,6 +169,11 @@ func (m *SessionManager) start(cmd proto.CommandPayload, b *proto.SessionStartBo
 		reject(proto.ErrUnsupported, "%s cannot pause for approvals: it only runs full_auto", b.AgentKind)
 		return
 	}
+	secrets, err := d.fetchSecrets(id, b.Profile) // V0.8: online, in memory only
+	if err != nil {
+		rejectErr(reject, err)
+		return
+	}
 	d.emit(proto.EvtCommandAccepted, id, cmd.CommandID, proto.EmptyBody{})
 
 	fail := func(err error) {
@@ -197,7 +202,7 @@ func (m *SessionManager) start(cmd proto.CommandPayload, b *proto.SessionStartBo
 		fail(err)
 		return
 	}
-	if err := m.spawn(id); err != nil {
+	if err := m.spawn(id, secrets); err != nil {
 		_ = m.writeState(&meta, proto.SessionFailed, proto.OutcomeError, "failed to start runner: "+err.Error())
 		fail(err)
 		return
@@ -212,8 +217,14 @@ func (m *SessionManager) send(cmd proto.CommandPayload, b *proto.SessionSendBody
 		reject(proto.ErrNotFound, "session %s is unknown on this node", id)
 		return
 	}
+	secrets, err := m.d.fetchSecrets(id, b.Profile)
+	if err != nil {
+		rejectErr(reject, err)
+		return
+	}
 	if m.alive(id) {
-		r, err := m.ctl(id, runner.ControlRequest{Op: runner.OpSend, TurnID: b.TurnID, Text: b.Text, Profile: m.d.policy.FilterProfile(b.Profile)})
+		r, err := m.ctl(id, runner.ControlRequest{Op: runner.OpSend, TurnID: b.TurnID, Text: b.Text, Profile: m.d.policy.FilterProfile(b.Profile),
+			Secrets: secrets})
 		switch {
 		case err == nil && r.OK:
 			done()
@@ -239,11 +250,21 @@ func (m *SessionManager) send(cmd proto.CommandPayload, b *proto.SessionSendBody
 		reject(proto.ErrInternal, "%v", err)
 		return
 	}
-	if err := m.spawn(id); err != nil {
+	if err := m.spawn(id, secrets); err != nil {
 		reject(proto.ErrInternal, "failed to start runner: %v", err)
 		return
 	}
 	done()
+}
+
+// rejectErr rejects with the code an API error carries.
+func rejectErr(reject func(proto.ErrorCode, string, ...any), err error) {
+	var ae *proto.APIError
+	if errors.As(err, &ae) {
+		reject(ae.Code, "%s", ae.Message)
+		return
+	}
+	reject(proto.ErrInternal, "%v", err)
 }
 
 func (m *SessionManager) stop(cmd proto.CommandPayload, reject func(proto.ErrorCode, string, ...any), done func()) {
@@ -284,12 +305,20 @@ func (m *SessionManager) resume(cmd proto.CommandPayload, reject func(proto.Erro
 		reject(proto.ErrInvalidTransition, "only lost sessions can be resumed (session is %s)", meta.State)
 		return
 	}
+	// The resumed turn runs with the previous profile: fetch its secrets again.
+	var last *proto.EffectiveProfile
+	_ = runner.ReadJSON(filepath.Join(m.dir(id), runner.ProfileFile), &last)
+	secrets, err := m.d.fetchSecrets(id, last)
+	if err != nil {
+		rejectErr(reject, err)
+		return
+	}
 	turn := runner.Turn{TurnID: proto.NewID(proto.PrefixTurn), Text: runner.ResumePrompt, KeepProfile: true}
 	if err := runner.WriteJSONAtomic(filepath.Join(m.dir(id), runner.TurnFile), turn); err != nil {
 		reject(proto.ErrInternal, "%v", err)
 		return
 	}
-	if err := m.spawn(id); err != nil {
+	if err := m.spawn(id, secrets); err != nil {
 		reject(proto.ErrInternal, "failed to start runner: %v", err)
 		return
 	}
@@ -333,7 +362,10 @@ func (m *SessionManager) activeCount() int {
 // ---------------------------------------------------------------------------
 // runner processes
 
-func (m *SessionManager) spawn(id string) error {
+// spawn starts a runner. secrets (V0.8) reach it only through its process
+// environment, as one variable the runner removes at start-up; they are
+// never written to the session directory.
+func (m *SessionManager) spawn(id string, secrets map[string]string) error {
 	dir, sock := m.dir(id), m.sock(id)
 	cmd, err := m.d.opts.RunnerCommand(dir, sock)
 	if err != nil {
@@ -349,6 +381,10 @@ func (m *SessionManager) spawn(id string) error {
 		cmd.Env = os.Environ()
 	}
 	cmd.Env = m.d.policy.FilterEnv(cmd.Env) // runners and agents inherit the filtered env
+	if len(secrets) > 0 {
+		b, _ := json.Marshal(secrets)
+		cmd.Env = append(cmd.Env, runner.SecretsEnv+"="+string(b))
+	}
 	// Register before starting so a tailer finishing for the previous runner
 	// cannot mistake the new one's meta.json for a crashed run.
 	exited := make(chan struct{})

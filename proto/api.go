@@ -71,6 +71,7 @@ const (
 	EntityMachineGroup EntityType = "machine_group"
 	EntityGoalGroup    EntityType = "goal_group"
 	EntityProfile      EntityType = "profile" // V0.8
+	EntitySecret       EntityType = "secret"  // V0.8: name and update time only, never the value
 	EntityProject      EntityType = "project"
 	EntitySession      EntityType = "session"
 	EntityTurn         EntityType = "turn"
@@ -115,6 +116,7 @@ type Snapshot struct {
 	MachineGroups []MachineGroup `json:"machine_groups"`
 	GoalGroups    []GoalGroup    `json:"goal_groups"`
 	Profiles      []AgentProfile `json:"profiles"` // V0.8
+	Secrets       []Secret       `json:"secrets"`  // V0.8: names only
 	Projects      []Project      `json:"projects"`
 	Sessions      []Session      `json:"sessions"`
 	Approvals     []Approval     `json:"approvals"` // pending only

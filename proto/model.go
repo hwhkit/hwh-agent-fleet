@@ -229,6 +229,8 @@ type Session struct {
 	// Profile names the agent profile of the latest turn (V0.8), e.g.
 	// "构建机 v3 + 项目说明".
 	Profile string `json:"profile,omitempty"`
+	// HandoffFrom is the session this one was handed off from (V0.8 §7.3).
+	HandoffFrom string `json:"handoff_from,omitempty"`
 }
 
 // Attention is derived, never stored.

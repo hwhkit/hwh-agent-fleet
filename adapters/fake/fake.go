@@ -17,6 +17,7 @@ package fake
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -164,6 +165,10 @@ func (Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapter
 		}
 		reply += fmt.Sprintf(" [model=%s instructions=%q mark=%s admin_token=%s]", model, instr,
 			envOf(spec.Env, "FLEET_PROFILE_MARK"), envOf(spec.Env, "FLEET_ADMIN_TOKEN"))
+		if v := envOf(spec.Env, "FLEET_TEST_SECRET"); v != "" { // proves delivery without echoing it
+			sum := sha256.Sum256([]byte(v))
+			reply += fmt.Sprintf(" [secret=%d:%x]", len(v), sum[:4])
+		}
 	}
 	_ = sink.Emit(proto.EvtSessionMessage, proto.SessionMessageBody{TurnID: spec.TurnID, Role: proto.RoleAssistant, Text: reply})
 	res.Outcome, res.Summary = proto.OutcomeSuccess, reply
