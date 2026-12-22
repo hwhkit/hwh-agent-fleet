@@ -80,6 +80,7 @@ func New(opts Options) (*Daemon, error) {
 	for _, err := range adapters.RegisterSpecs(d.policy.Agents) {
 		d.log.Warn("policy.json: agent definition ignored", "err", err)
 	}
+	adapters.RegisterCatalog() // built-in definitions the policy did not override
 	if d.id, err = LoadOrCreateIdentity(p); err != nil {
 		return nil, err
 	}
@@ -216,13 +217,15 @@ func (d *Daemon) inventoryLoop(ctx context.Context) {
 
 func (d *Daemon) detectInventory(ctx context.Context) *proto.InventoryBody {
 	inv := d.baseInventory()
-	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	for _, a := range adapters.All() {
 		if !d.policy.AgentAllowed(a.Kind()) {
 			continue
 		}
-		if inst, err := a.Detect(dctx); err == nil {
+		// Per agent, so one slow agent (an ACP handshake) cannot starve the rest.
+		dctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		inst, err := a.Detect(dctx)
+		cancel()
+		if err == nil {
 			adapters.Describe(a, inst)
 			inv.Agents = append(inv.Agents, *inst)
 		}

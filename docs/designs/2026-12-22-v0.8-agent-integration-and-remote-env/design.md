@@ -158,10 +158,10 @@ ACP（Agent Client Protocol）是编辑器和智能体之间的开放协议：�
 | Claude Code | 原生（已有） | ✓ | ✓ | ✓ | 已按 2.1.302 验证 |
 | Codex | 原生（已有） | 视版本 | ✓ | ✓ | |
 | pi | 原生（RPC 模式），备选 ACP 转接 | ✗ | 待实测 | 可做 | 只允许全自动 |
-| Gemini CLI | ACP | 待实测 | 待实测 | 后续 | |
-| OpenCode | ACP | 待实测 | 待实测 | 后续 | |
-| Goose | ACP | 待实测 | 待实测 | 后续 | |
-| Qwen Code 等 | ACP | 待实测 | 待实测 | — | |
+| Gemini CLI（`gemini --acp`） | ACP | 待实测 | 待实测 | 后续 | |
+| OpenCode（`opencode acp`） | ACP | 待实测 | 待实测 | 后续 | |
+| Goose（`goose acp`，文档未确认） | ACP | 待实测 | 待实测 | 后续 | |
+| Qwen Code（`qwen --acp`）等 | ACP | 待实测 | 待实测 | — | |
 | Aider | 命令行模板 | ✗ | ✗ | — | 验证第三档 |
 
 表中"待实测"的列，由兼容性测试（§10 第 5 轮）自动填写，并在控制台展示为能力矩阵。
@@ -360,7 +360,7 @@ profile_assignments(profile_id, scope, scope_id)   -- scope: default | machine_g
 | 轮次 | 分支 | 内容 | 验收 |
 |---|---|---|---|
 | 1 ✅ | `feat/v0.8-agent-registry` | 驱动层与智能体定义、开放 `AgentKind`、`AgentInstall` 新字段、控制台按能力显隐、`MaxAutonomy` 拒绝 | 假智能体声明"不支持审批"时，派发"受控"被拒且原因清楚；能力矩阵显示正确 |
-| 2 | `feat/v0.8-acp-driver` | ACP 通用驱动（新建、续接、提示、更新、审批、取消），e2e 加一个假 ACP 智能体 | 假 ACP 智能体跑通审批往返与中断；用 Gemini CLI、OpenCode 实测一轮 |
+| 2 ✅（真机实测待做） | `feat/v0.8-acp-driver` | ACP 通用驱动（新建、续接、提示、更新、审批、取消），e2e 加一个假 ACP 智能体 | 假 ACP 智能体跑通审批往返与中断；用 Gemini CLI、OpenCode 实测一轮 |
 | 3 | `feat/v0.8-pi-and-cli` | pi 原生驱动（RPC 模式）、命令行模板驱动 | pi 全自动任务跑通并能续接（若支持）；Aider 模板任务跑通 |
 | 4 | `feat/v0.8-profiles` | 配置档模型、分配、`profile.get`、Claude / Codex / ACP 注入、控制台配置档页、项目 / 目标说明 | 一份配置档套用到机器组后，两台机器上的 Claude 用同一模型和 MCP；改版本后下一回合生效 |
 | 5 | `feat/v0.8-login-terminal` | PTY（Unix / ConPTY）、登录向导、远程终端、二次验证、审计、兼容性测试与能力矩阵 | 在控制台完成一台机器的 `claude auth login`；终端未开启的机器上，按钮不出现且 API 拒绝 |

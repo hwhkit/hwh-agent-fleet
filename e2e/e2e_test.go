@@ -22,6 +22,7 @@ import (
 	"github.com/coder/websocket"
 
 	"agentfleet/adapters"
+	"agentfleet/adapters/acp/acptest"
 	"agentfleet/adapters/fake"
 	"agentfleet/daemon"
 	"agentfleet/daemon/runner"
@@ -33,6 +34,9 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "runner" {
 		os.Exit(runner.Main(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "acp-fake" { // V0.8: an ACP agent
+		os.Exit(acptest.Main())
 	}
 	os.Setenv("AGENT_FLEET_FAKE", "1")
 	os.Setenv("AGENT_FLEET_RUNNER_IDLE", "3s")
@@ -240,10 +244,13 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal("offline node must leave the session pending")
 	}
 
-	// V0.8: the node's local policy defines a second agent through the fake
-	// driver, one that cannot pause for approvals.
-	pol, _ := json.Marshal(daemon.Policy{MaxAutonomy: proto.AutonomyFullAuto, Agents: []adapters.AgentSpec{{
-		Kind: fakeAuto, Name: "Fake Auto", Driver: "fake", Args: []string{"no_resume"}, MaxAutonomy: proto.AutonomyFullAuto}}})
+	// V0.8: the node's local policy defines more agents: one through the
+	// fake driver that cannot pause for approvals, and an ACP agent (this
+	// test binary in "acp-fake" mode) through the ACP driver.
+	exe, _ := os.Executable()
+	pol, _ := json.Marshal(daemon.Policy{MaxAutonomy: proto.AutonomyFullAuto, Agents: []adapters.AgentSpec{
+		{Kind: fakeAuto, Name: "Fake Auto", Driver: "fake", Args: []string{"no_resume"}, MaxAutonomy: proto.AutonomyFullAuto},
+		{Kind: acpFake, Name: "ACP Fake", Driver: proto.DriverACP, Command: exe, Args: []string{"acp-fake"}}}})
 	if err := os.WriteFile(np.Policy(), pol, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -303,14 +310,18 @@ func TestEndToEnd(t *testing.T) {
 	if nodeView.Presence != proto.PresenceOnline || len(nodeView.Agents) == 0 {
 		t.Fatalf("node view: %+v", nodeView)
 	}
-	if a := nodeView.Agents[0]; a.LoggedIn == nil || *a.LoggedIn {
+	if a, _ := proto.FindAgent(nodeView.Agents, fake.Kind); a.LoggedIn == nil || *a.LoggedIn {
 		t.Fatalf("agent login state should be reported as logged out: %+v", a)
 	}
-	checkAgentRegistry(t, e, nodeView, func(kind proto.AgentKind, autonomy proto.Autonomy) proto.CreateDispatchRequest {
-		r := dreq("registry check", autonomy)
-		r.Target.AgentKind = kind
-		return r
-	})
+	reqFor := func(instr string) func(proto.AgentKind, proto.Autonomy) proto.CreateDispatchRequest {
+		return func(kind proto.AgentKind, autonomy proto.Autonomy) proto.CreateDispatchRequest {
+			r := dreq(instr, autonomy)
+			r.Target.AgentKind = kind
+			return r
+		}
+	}
+	checkAgentRegistry(t, e, nodeView, reqFor("registry check"))
+	checkACP(t, e, nodeView, reqFor("please approve the deploy"))
 
 	// 3. Follow-up turn on the same native session. The agent was logged in
 	// meanwhile; the end of the turn re-detects agents (V0.7.1), so the
@@ -553,7 +564,7 @@ func TestEndToEnd(t *testing.T) {
 
 	var es proto.EmergencyState
 	e.do("POST", "/v1/api/emergency-stop", proto.EmergencyStopRequest{Engaged: true, Reason: "drill"}, &es)
-	if !es.Engaged || es.Stopped != 3 { // s1, s3 and the fake_auto session are idle
+	if !es.Engaged || es.Stopped != 4 { // s1, s3, the fake_auto and the ACP sessions are idle
 		t.Fatalf("emergency: %+v", es)
 	}
 	e.waitState(s1.ID, proto.SessionStopped)
@@ -658,6 +669,55 @@ func checkAgentRegistry(t *testing.T, e *env, n proto.Node, req func(proto.Agent
 	code, apiErr = e.doError("POST", "/v1/api/sessions/"+got.ID+"/messages", proto.SendMessageRequest{Text: "more"})
 	if code != http.StatusUnprocessableEntity || apiErr.Details["reason"] != "no_resume" {
 		t.Fatalf("follow-up without resume: %d %+v", code, apiErr)
+	}
+}
+
+const acpFake proto.AgentKind = "acp_fake"
+
+// checkACP covers V0.8 round 2: an ACP agent through the real hub, daemon
+// and runner: approval round trip, a follow-up after the runner's idle exit
+// (a new agent process resumes with session/load, without replaying the
+// history into the console), and interrupt.
+func checkACP(t *testing.T, e *env, n proto.Node, req func(proto.AgentKind, proto.Autonomy) proto.CreateDispatchRequest) {
+	t.Helper()
+	a, ok := proto.FindAgent(n.Agents, acpFake)
+	if !ok || a.Driver != proto.DriverACP || a.Version != "0.1.0" || a.Lacks(proto.AgentCapResume) || a.Lacks(proto.AgentCapApprovals) {
+		t.Fatalf("acp agent: %+v", a)
+	}
+	var resp proto.CreateDispatchResponse
+	e.do("POST", "/v1/api/dispatches", req(acpFake, proto.AutonomyGated), &resp)
+	s := resp.Sessions[0]
+	e.waitState(s.ID, proto.SessionAwaitingApproval)
+	var apvs []proto.Approval
+	e.do("GET", "/v1/api/approvals", nil, &apvs)
+	if len(apvs) != 1 || apvs[0].SessionID != s.ID || apvs[0].Summary != "Run make deploy" {
+		t.Fatalf("acp approvals: %+v", apvs)
+	}
+	e.do("POST", "/v1/api/approvals/"+apvs[0].ID+"/decision", proto.ApprovalDecisionRequest{Decision: proto.DecisionApprove}, &proto.Approval{})
+	got := e.waitState(s.ID, proto.SessionIdle)
+	if !strings.Contains(got.Summary, "approval allowed") || got.NativeSessionID == "" {
+		t.Fatalf("acp after approval: %+v", got)
+	}
+
+	time.Sleep(4 * time.Second) // past AGENT_FLEET_RUNNER_IDLE: runner and agent exit
+	var tr proto.Turn
+	e.do("POST", "/v1/api/sessions/"+s.ID+"/messages", proto.SendMessageRequest{Text: "after restart"}, &tr)
+	e.waitTurn(s.ID, tr.ID)
+	again := e.waitState(s.ID, proto.SessionIdle)
+	if again.Summary != "echo: after restart" || again.NativeSessionID != got.NativeSessionID {
+		t.Fatalf("acp resumed: %+v", again)
+	}
+	var msgs []proto.EventPayload
+	e.do("GET", "/v1/api/sessions/"+s.ID+"/messages", nil, &msgs)
+	if hasMessage(msgs, "replayed history") || !hasMessage(msgs, "echo: after restart") {
+		t.Fatalf("acp messages: %d events", len(msgs))
+	}
+
+	e.do("POST", "/v1/api/sessions/"+s.ID+"/messages", proto.SendMessageRequest{Text: "sleep a while"}, &tr)
+	e.waitState(s.ID, proto.SessionRunning)
+	e.do("POST", "/v1/api/sessions/"+s.ID+"/interrupt", nil, &proto.Session{})
+	if got := e.waitState(s.ID, proto.SessionIdle); got.LastTurnOutcome != proto.OutcomeInterrupted {
+		t.Fatalf("acp interrupt: %+v", got)
 	}
 }
 
@@ -887,7 +947,7 @@ func (e *env) waitLoggedIn(nodeID string) {
 	for time.Now().Before(deadline) {
 		var n proto.Node
 		e.do("GET", "/v1/api/nodes/"+nodeID, nil, &n)
-		if len(n.Agents) > 0 && n.Agents[0].LoggedIn != nil && *n.Agents[0].LoggedIn {
+		if a, _ := proto.FindAgent(n.Agents, fake.Kind); a.LoggedIn != nil && *a.LoggedIn {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)

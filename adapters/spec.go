@@ -126,6 +126,38 @@ func RegisterSpecs(list []AgentSpec) []error {
 	return errs
 }
 
+var catalog []AgentSpec
+
+// AddCatalog adds built-in agent definitions (driver packages call it from
+// init). They are only registered by RegisterCatalog.
+func AddCatalog(list ...AgentSpec) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	catalog = append(catalog, list...)
+}
+
+// Catalog lists the built-in agent definitions.
+func Catalog() []AgentSpec {
+	regMu.RLock()
+	defer regMu.RUnlock()
+	return append([]AgentSpec(nil), catalog...)
+}
+
+// RegisterCatalog registers the built-in definitions whose kind is not
+// taken yet, so a node's own definition of the same kind wins. Call it
+// after RegisterSpecs(policy agents).
+func RegisterCatalog() {
+	for _, spec := range Catalog() {
+		if _, taken := Get(spec.Kind); !taken {
+			_ = RegisterSpecs([]AgentSpec{spec})
+		}
+	}
+}
+
+// Closer is implemented by adapters that hold a process across turns; the
+// runner calls Close when it exits.
+type Closer interface{ Close() error }
+
 // SpecOf returns the spec a registered kind was built from, if any.
 func SpecOf(k proto.AgentKind) (AgentSpec, bool) {
 	regMu.RLock()
@@ -168,6 +200,14 @@ func (a specAdapter) Transcript(ctx context.Context, nativeID string, from int64
 		return t.Transcript(ctx, nativeID, from, max)
 	}
 	return nil, from, ErrUnsupported
+}
+
+// Close forwards to the wrapped adapter when it holds resources.
+func (a specAdapter) Close() error {
+	if c, ok := a.Adapter.(Closer); ok {
+		return c.Close()
+	}
+	return nil
 }
 
 // Info is optional adapter metadata reported in node.inventory.

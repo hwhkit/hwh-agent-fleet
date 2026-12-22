@@ -49,7 +49,7 @@ Claude 的 `Transcript` 读取 `<config>/projects/*/<session>.jsonl`：保留用
 
 V0.8 起 daemon 用 `adapters.Describe` 把它们写进 `node.inventory`：`caps` 列表、`driver`、`name`（适配器可实现 `Info()`）和 `max_autonomy`。Codex 没有审批往返但 `gated` 有只读沙箱，所以不是 `FullAutoOnly`。
 
-**驱动与智能体定义（V0.8）**：`adapters.RegisterDriver(name, func(AgentSpec) (Adapter, error))` 注册驱动；节点 `policy.json` 的 `agents[]` 用 `AgentSpec`（`kind`、`name`、`driver`、`command`、`args`、`version`、`status`、`login`、`cli`、`max_autonomy`）定义更多智能体，daemon 启动时注册，`allowed_agents` 同样适用。命令行只能写在本地策略里，Hub 只按 `kind` 引用。runner 由 `spec.json` 里的 `agent` 字段重建适配器。设计见 `docs/designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md` §4。
+**驱动与智能体定义（V0.8）**：`adapters.RegisterDriver(name, func(AgentSpec) (Adapter, error))` 注册驱动；节点 `policy.json` 的 `agents[]` 用 `AgentSpec`（`kind`、`name`、`driver`、`command`、`args`、`version`、`status`、`login`、`cli`、`max_autonomy`）定义更多智能体，daemon 启动时注册，`allowed_agents` 同样适用。命令行只能写在本地策略里，Hub 只按 `kind` 引用。runner 由 `spec.json` 里的 `agent` 字段重建适配器。驱动包可用 `adapters.AddCatalog` 提供内置定义，daemon 在策略定义之后注册它们（同名时策略优先）；ACP 内置定义只在命令存在且 ACP 握手成功时上报，握手结果按可执行文件缓存，不会每次刷新都重启智能体。持有进程的适配器实现 `adapters.Closer`，runner 退出时关闭。设计见 `docs/designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md` §4。
 Hub 依据节点上报的能力决定 GUI 上哪些按钮可用；节点收到不支持的指令必须 `rejected(unsupported)`。
 
 ### 规范化事件（runner → daemon，`events.jsonl` 每行一条）
@@ -116,6 +116,7 @@ runner 空闲 30 分钟（`AGENT_FLEET_RUNNER_IDLE` 可调）后退出；下次 
 |---|---|---|---|---|
 | Claude Code（**已实现，按 2.1.302 验证**） | `claude -p --output-format stream-json --verbose`，指令走 stdin；首回合用 `--session-id <预分配 uuid>` | `--resume <native_session_id>` | `full_auto` → `--permission-mode auto`（Claude 分类器仍会拦截明显危险的操作；沙箱节点可设 `full_auto_mode: bypassPermissions`）；`gated` → `--permission-mode manual`。两种档位都加 `--permission-prompts none`，被拒绝的工具调用计入回合摘要，绝不挂起等待。中断时杀整棵进程树（Unix 进程组、Windows `taskkill /T`）。节点 `policy.json` 的 `agent_options.claude_code` 可覆盖 `full_auto_mode` / `gated_mode` / `allowed_tools`。通过 host 权限协议实现的审批往返在 M2 | V0.3 已实现：只读扫描 `<CLAUDE_CONFIG_DIR 或 ~/.claude>/projects/*/*.jsonl`（7 天内活动、每个文件最多读前 256 KiB），取 `cwd` 与标题 |
 | Codex（**V0.3 已实现，尚未在真实安装上验证**） | `codex exec --json --skip-git-repo-check … -`，指令走 stdin，原生会话 id 取 `thread.started.thread_id` | `codex exec … resume <thread_id> -` | `full_auto` → `--full-auto`；`gated` → `--sandbox read-only`（Codex exec 没有审批往返，gated 会话只能读与规划，写操作被拒并计入摘要）。`agent_options.codex` 可设 `gated_sandbox` / `model` / `profile` | 规划中：读 `~/.codex/sessions` |
+| ACP 驱动（**V0.8 已实现**；内置 Gemini CLI `gemini --acp`、Qwen Code `qwen --acp`、OpenCode `opencode acp`、Goose `goose acp`，均待真机实测） | 每个会话一个智能体进程，由 runner 持有并跨回合复用；`initialize` 声明不提供文件系统和终端，`session/new`（`cwd` = 工作目录）后 `session/prompt`，消息片段合并后上报，工具调用与计划照常显示 | 进程仍在时直接续用；runner 重启后用 `session/load`（智能体声明 `loadSession` 才上报 `resume` 能力），回放的历史不再写进控制台 | `session/request_permission`：`gated` 经两段式审批（不挂起，智能体进程内等待），`full_auto` 按策略选 `allow_once`；中断发 `session/cancel`，10 秒不停则杀进程树。`agent_options.<kind>` 可设 `full_auto_mode` / `gated_mode`，会话支持该模式时调用 `session/set_mode` | 不支持 |
 | Zcode / DeepSeek Harness | 待调研其 headless/JSON 接口 | 视能力 | 视能力 | 视能力 |
 | PTY 兜底 | 在伪终端（Unix pty / Windows ConPTY）中运行任意 CLI | 无 | 无（只能人工接管终端） | 无 |
 | fake（测试用） | 进程内模拟：`sleep` / `fail` / `approve` 关键字驱动行为 | 是 | gated 下模拟审批 | 无；仅在 `AGENT_FLEET_FAKE=1` 时出现在节点清单中 |

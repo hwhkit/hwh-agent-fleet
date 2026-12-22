@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"agentfleet/adapters"
+	"agentfleet/adapters/acp"
 	"agentfleet/adapters/claude"
 	_ "agentfleet/adapters/codex"
 	_ "agentfleet/adapters/fake"
@@ -34,6 +36,7 @@ import (
 var version = "dev"
 
 func main() {
+	acp.ClientVersion = version
 	if len(os.Args) < 2 {
 		usage()
 	}
@@ -145,12 +148,17 @@ func doctor() {
 			fmt.Printf("policy:  agent definition ignored: %v\n", err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	adapters.RegisterCatalog()
 	for _, a := range adapters.All() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		inst, err := a.Detect(ctx)
-		if err != nil {
+		if errors.Is(err, adapters.ErrUnsupported) {
+			cancel()
 			fmt.Printf("agent %-18s not available\n", a.Kind())
+			continue
+		} else if err != nil {
+			cancel()
+			fmt.Printf("agent %-18s not usable: %v\n", a.Kind(), err)
 			continue
 		}
 		adapters.Describe(a, inst)
@@ -164,6 +172,7 @@ func doctor() {
 				fmt.Printf("      %-18s %d local session(s) visible to --observe\n", "", len(list))
 			}
 		}
+		cancel()
 	}
 }
 

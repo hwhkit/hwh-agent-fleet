@@ -98,6 +98,9 @@ func newHost(dir, sock string, log *slog.Logger) (*host, error) {
 
 func (h *host) run() error {
 	defer h.events.Close()
+	if c, ok := h.adapter.(adapters.Closer); ok {
+		defer c.Close() // e.g. an ACP agent process kept across turns
+	}
 	// Refuse to run twice: if someone answers on the socket, a runner is alive.
 	if c, err := ipc.Dial(h.sock, time.Second); err == nil {
 		c.Close()
