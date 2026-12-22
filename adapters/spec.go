@@ -34,11 +34,19 @@ type AgentSpec struct {
 }
 
 // CLITemplate describes a one-shot command line agent (design §4.4).
+// Placeholders: {prompt}, {prompt_file}, {workdir}, {state_dir}.
 type CLITemplate struct {
-	First     []string `json:"first"`                // arguments for the first turn; {prompt} is substituted
-	Resume    []string `json:"resume,omitempty"`     // arguments for follow-ups; empty = no resume
-	PromptVia string   `json:"prompt_via,omitempty"` // arg | stdin
+	First     []string `json:"first"`                // arguments for the first turn
+	Resume    []string `json:"resume,omitempty"`     // arguments for follow-ups; empty = carry a transcript instead
+	PromptVia string   `json:"prompt_via,omitempty"` // arg (default) | stdin | file ({prompt_file})
 	Output    string   `json:"output,omitempty"`     // text
+	// NonRepo is appended when the working directory is not in a git
+	// repository (e.g. Aider's --no-git, so it does not create one).
+	NonRepo []string `json:"non_repo,omitempty"`
+	// LoginRequired is a regular expression; output matching it means the
+	// agent has no credentials (and may be waiting for a browser login):
+	// the run is stopped and reported as "not logged in".
+	LoginRequired string `json:"login_required,omitempty"`
 }
 
 // Validate checks the parts every driver relies on.

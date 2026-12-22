@@ -49,6 +49,10 @@ type TurnSpec struct {
 	// ApprovalAddr is a local ipc address the adapter may listen on for
 	// permission questions from helper processes (V0.4 approval bridge).
 	ApprovalAddr string
+	// StateDir is the session's private directory under the daemon's data
+	// dir (V0.8). Adapters may keep small per-session state there, e.g. the
+	// context a one-shot CLI agent gets on follow-ups. Never the project.
+	StateDir string
 }
 
 // TurnResult is returned when a turn ends.

@@ -23,7 +23,11 @@ import (
 
 	"agentfleet/adapters"
 	"agentfleet/adapters/acp/acptest"
+	_ "agentfleet/adapters/cli" // drivers the node policy refers to
+	"agentfleet/adapters/cli/clitest"
 	"agentfleet/adapters/fake"
+	_ "agentfleet/adapters/pi"
+	"agentfleet/adapters/pi/pitest"
 	"agentfleet/daemon"
 	"agentfleet/daemon/runner"
 	"agentfleet/hub"
@@ -37,6 +41,12 @@ func TestMain(m *testing.M) {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "acp-fake" { // V0.8: an ACP agent
 		os.Exit(acptest.Main())
+	}
+	if len(os.Args) > 1 && os.Args[1] == "pi-fake" { // V0.8: pi in RPC mode
+		os.Exit(pitest.Main(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "cli-fake" { // V0.8: a one-shot CLI agent
+		os.Exit(clitest.Main(os.Args[2:]))
 	}
 	os.Setenv("AGENT_FLEET_FAKE", "1")
 	os.Setenv("AGENT_FLEET_RUNNER_IDLE", "3s")
@@ -248,9 +258,16 @@ func TestEndToEnd(t *testing.T) {
 	// fake driver that cannot pause for approvals, and an ACP agent (this
 	// test binary in "acp-fake" mode) through the ACP driver.
 	exe, _ := os.Executable()
-	pol, _ := json.Marshal(daemon.Policy{MaxAutonomy: proto.AutonomyFullAuto, Agents: []adapters.AgentSpec{
-		{Kind: fakeAuto, Name: "Fake Auto", Driver: "fake", Args: []string{"no_resume"}, MaxAutonomy: proto.AutonomyFullAuto},
-		{Kind: acpFake, Name: "ACP Fake", Driver: proto.DriverACP, Command: exe, Args: []string{"acp-fake"}}}})
+	// allowed_agents keeps the test hermetic: agents really installed on this
+	// machine (the built-in catalog) are not detected.
+	pol, _ := json.Marshal(daemon.Policy{MaxAutonomy: proto.AutonomyFullAuto,
+		AllowedAgents: []proto.AgentKind{fake.Kind, fakeAuto, acpFake, piFake, cliFake}, Agents: []adapters.AgentSpec{
+			{Kind: fakeAuto, Name: "Fake Auto", Driver: "fake", Args: []string{"no_resume"}, MaxAutonomy: proto.AutonomyFullAuto},
+			{Kind: acpFake, Name: "ACP Fake", Driver: proto.DriverACP, Command: exe, Args: []string{"acp-fake"}},
+			{Kind: piFake, Name: "pi Fake", Driver: "pi", Command: exe, Args: []string{"pi-fake"}, Version: []string{"--version"},
+				MaxAutonomy: proto.AutonomyFullAuto},
+			{Kind: cliFake, Name: "CLI Fake", Driver: proto.DriverCLI, Command: exe, Args: []string{"cli-fake"}, MaxAutonomy: proto.AutonomyFullAuto,
+				CLI: &adapters.CLITemplate{First: []string{"--file", "{prompt_file}"}, PromptVia: "file"}}}})
 	if err := os.WriteFile(np.Policy(), pol, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -322,6 +339,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	checkAgentRegistry(t, e, nodeView, reqFor("registry check"))
 	checkACP(t, e, nodeView, reqFor("please approve the deploy"))
+	checkPiAndCLI(t, e, nodeView, reqFor)
 
 	// 3. Follow-up turn on the same native session. The agent was logged in
 	// meanwhile; the end of the turn re-detects agents (V0.7.1), so the
@@ -564,7 +582,7 @@ func TestEndToEnd(t *testing.T) {
 
 	var es proto.EmergencyState
 	e.do("POST", "/v1/api/emergency-stop", proto.EmergencyStopRequest{Engaged: true, Reason: "drill"}, &es)
-	if !es.Engaged || es.Stopped != 4 { // s1, s3, the fake_auto and the ACP sessions are idle
+	if !es.Engaged || es.Stopped != 6 { // s1, s3, the fake_auto, ACP, pi and CLI sessions are idle
 		t.Fatalf("emergency: %+v", es)
 	}
 	e.waitState(s1.ID, proto.SessionStopped)
@@ -718,6 +736,56 @@ func checkACP(t *testing.T, e *env, n proto.Node, req func(proto.AgentKind, prot
 	e.do("POST", "/v1/api/sessions/"+s.ID+"/interrupt", nil, &proto.Session{})
 	if got := e.waitState(s.ID, proto.SessionIdle); got.LastTurnOutcome != proto.OutcomeInterrupted {
 		t.Fatalf("acp interrupt: %+v", got)
+	}
+}
+
+const (
+	piFake  proto.AgentKind = "pi_fake"
+	cliFake proto.AgentKind = "cli_fake"
+)
+
+// checkPiAndCLI covers V0.8 round 3: pi over RPC (full_auto only, usage,
+// resume after the runner's idle exit with --session) and a one-shot CLI
+// template (follow-ups carry the transcript).
+func checkPiAndCLI(t *testing.T, e *env, n proto.Node, req func(string) func(proto.AgentKind, proto.Autonomy) proto.CreateDispatchRequest) {
+	t.Helper()
+	pi, ok := proto.FindAgent(n.Agents, piFake)
+	if !ok || pi.Driver != "pi" || pi.Version != "1.11.0" || pi.MaxAutonomy != proto.AutonomyFullAuto || pi.LoggedIn == nil || !*pi.LoggedIn {
+		t.Fatalf("pi agent: %+v", pi)
+	}
+	if c, ok := proto.FindAgent(n.Agents, cliFake); !ok || c.Driver != proto.DriverCLI || c.MaxAutonomy != proto.AutonomyFullAuto || c.Lacks(proto.AgentCapResume) {
+		t.Fatalf("cli agent: %+v", c)
+	}
+	if code, apiErr := e.doError("POST", "/v1/api/dispatches", req("hello pi")(piFake, proto.AutonomyGated)); code != http.StatusUnprocessableEntity ||
+		!strings.Contains(apiErr.Message, "cannot pause for approvals") {
+		t.Fatalf("gated pi: %d %+v", code, apiErr)
+	}
+	dispatch := func(kind proto.AgentKind, instr string) proto.Session {
+		var resp proto.CreateDispatchResponse
+		e.do("POST", "/v1/api/dispatches", req(instr)(kind, proto.AutonomyFullAuto), &resp)
+		return e.waitState(resp.Sessions[0].ID, proto.SessionIdle)
+	}
+	ps := dispatch(piFake, "hello pi")
+	cs := dispatch(cliFake, "hello cli")
+	if ps.Summary != "echo: hello pi" || ps.NativeSessionID == "" || ps.Usage == nil || ps.Usage.InputTokens != 10 {
+		t.Fatalf("pi session: %+v", ps)
+	}
+	if cs.Summary != "echo: hello cli" || !strings.HasPrefix(cs.NativeSessionID, "cli-") {
+		t.Fatalf("cli session: %+v", cs)
+	}
+
+	time.Sleep(4 * time.Second) // runners exit; pi reopens its session, the CLI agent gets the transcript
+	follow := func(s proto.Session, text string) proto.Session {
+		var tr proto.Turn
+		e.do("POST", "/v1/api/sessions/"+s.ID+"/messages", proto.SendMessageRequest{Text: text}, &tr)
+		e.waitTurn(s.ID, tr.ID)
+		return e.waitState(s.ID, proto.SessionIdle)
+	}
+	if got := follow(ps, "after restart"); got.Summary != "echo: after restart" || got.NativeSessionID != ps.NativeSessionID {
+		t.Fatalf("pi resumed: %+v", got)
+	}
+	if got := follow(cs, "and then?"); !strings.Contains(got.Summary, "User: hello cli") || !strings.HasSuffix(got.Summary, "and then?") {
+		t.Fatalf("cli follow-up: %+v", got)
 	}
 }
 

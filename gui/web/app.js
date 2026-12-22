@@ -333,8 +333,13 @@ const machineAgents = (n) => (n?.agents || []).map((a) => agentName(a.kind) + (a
 
 // Agent login (V0.7.1). The daemon reports logged_in from the agent CLI's own
 // status command; false means every task on that machine will fail to start.
-const LOGIN_CMD = { claude_code: "claude auth login", codex: "codex login" };
+const LOGIN_CMD = { claude_code: "claude auth login", codex: "codex login", opencode: "opencode auth login", gemini_cli: "gemini", pi: "pi" };
+const LOGIN_THEN = { gemini_cli: "，按提示登录", pi: "，在其中输入 /login 登录" };
+// Agents that take an API key rather than a login command.
+const LOGIN_TEXT = { aider: "为运行控制端的账户设置模型的 API key 环境变量（如 ANTHROPIC_API_KEY 或 OPENAI_API_KEY）" };
 const loginCmd = (kind) => LOGIN_CMD[kind] || "登录命令";
+// loginHow says what to do, as plain text ("执行 claude auth login").
+const loginHow = (kind) => LOGIN_TEXT[kind] || `执行 ${loginCmd(kind)}${LOGIN_THEN[kind] || ""}`;
 const loggedOut = (n, kind) => (n?.agents || []).some((a) => a.kind === kind && a.logged_in === false);
 
 // Agent capabilities (V0.8). caps is null for older daemons: nothing is
@@ -350,7 +355,7 @@ const autoOnlyAll = (kind, nodeIds) => {
 };
 const AUTO_ONLY_HINT = (kind) => `${agentName(kind)} 不支持中途审批，只能全自动运行`;
 const CAP_COLS = [["resume", "续接"], ["interrupt", "中断"], ["approvals", "审批"], ["plan", "计划"], ["usage", "用量"], ["observe", "本机观测"]];
-const DRIVER_LABEL = { native: "原生", acp: "ACP", cli: "命令行" };
+const DRIVER_LABEL = { native: "原生", acp: "ACP", cli: "命令行", pi: "原生（pi RPC）" };
 // Errors an agent prints when its login is missing or expired.
 const AUTH_ERROR = /failed to authenticate|oauth (session|token)|not logged in|please run \/?login|invalid api key|authentication_error|401 unauthorized/i;
 
@@ -455,7 +460,7 @@ function fleetHealth() {
     if (n.presence !== "online" && (!last || Date.now() - last > 86400000)) items.push({ n, tone: "error", text: last ? `已离线 ${ago(last)}` : "纳管后从未上线" });
     if (n.presence === "online" && !(n.agents || []).length) items.push({ n, tone: "waiting", text: "没有检测到智能体：需要在这台机器上安装并登录 Claude Code 或 Codex" });
     for (const a of n.agents || []) if (a.logged_in === false)
-      items.push({ n, tone: "error", text: `${agentName(a.kind)} 未登录，派到这台机器的任务会失败：在这台机器上用运行控制端的账户执行 ${loginCmd(a.kind)}` });
+      items.push({ n, tone: "error", text: `${agentName(a.kind)} 未登录，派到这台机器的任务会失败：在这台机器上用运行控制端的账户${loginHow(a.kind)}` });
     if (S.hubVersion && n.daemon_version && ![S.hubVersion, n.daemon_version].some((v) => v.startsWith("dev")) && n.daemon_version !== S.hubVersion)
       items.push({ n, tone: "waiting", text: `控制端版本 ${n.daemon_version}，服务端 ${S.hubVersion}：建议升级控制端` });
     if (n.admin_state === "cordoned") items.push({ n, tone: "", text: "已隔离，不接收新任务" });
@@ -1299,7 +1304,8 @@ function renderStream() {
     if (s.state === "failed" && AUTH_ERROR.test(`${s.summary || ""}\n${lastTurn?.summary || ""}`)) {
       const node = S.nodes.get(s.node_id);
       html += `<div class="failed-note auth-note" role="status"><b>${esc(agentName(s.agent_kind))} 未登录或登录已过期</b>
-        <span>在 ${esc(node?.name || "这台机器")} 上，用运行控制端的账户执行 <code>${esc(loginCmd(s.agent_kind))}</code>，完成后点右上角「新建」重新派发。</span></div>`;
+        <span>在 ${esc(node?.name || "这台机器")} 上，用运行控制端的账户${LOGIN_TEXT[s.agent_kind] ? esc(LOGIN_TEXT[s.agent_kind])
+          : `执行 <code>${esc(loginCmd(s.agent_kind))}</code>${esc(LOGIN_THEN[s.agent_kind] || "")}`}，完成后点右上角「新建」重新派发。</span></div>`;
     }
   }
   // Content only appends, so what the reader opened is kept by position.
@@ -1599,7 +1605,7 @@ function renderQuickChips() {
   const locked = lockAutonomy($("#quick-form select[name=autonomy]"), Q.agent, n ? [n.id] : [], Q.autonomy);
   const hint = $("#quick-hint");
   if (hint && n) hint.textContent = loggedOut(n, Q.agent)
-    ? `这台机器上的 ${agentName(Q.agent)} 未登录，任务会失败：先在这台机器上执行 ${loginCmd(Q.agent)}`
+    ? `这台机器上的 ${agentName(Q.agent)} 未登录，任务会失败：先在这台机器上${loginHow(Q.agent)}`
     : n.presence !== "online" ? "这台机器离线，任务会排队，上线后开始"
     : locked ? AUTO_ONLY_HINT(Q.agent) + "，本次按全自动派发" : "";
 }
@@ -1923,7 +1929,7 @@ function agentMatrix() {
       <td>${esc(agentName(a.kind))}${agentName(a.kind) !== a.kind ? ` <span class="muted mono">${esc(a.kind)}</span>` : ""}</td>
       <td>${esc(DRIVER_LABEL[a.driver] || a.driver || "—")}</td>
       <td class="mono">${esc(a.version || "")}</td>
-      <td>${a.logged_in === true ? "已登录" : a.logged_in === false ? `<span class="tag warn-tag" title="${esc(loginCmd(a.kind))}">未登录</span>` : `<span class="muted">未知</span>`}</td>
+      <td>${a.logged_in === true ? "已登录" : a.logged_in === false ? `<span class="tag warn-tag" title="${esc(loginHow(a.kind))}">未登录</span>` : `<span class="muted">未知</span>`}</td>
       ${CAP_COLS.map(([c]) => `<td>${mark(a, c)}</td>`).join("")}
       <td>${autoOnly(a) ? `<span title="${esc(AUTO_ONLY_HINT(a.kind))}">仅全自动</span>` : Array.isArray(a.caps) ? "可审批" : `<span class="muted">—</span>`}</td>
     </tr>`).join("") || `<tr><td colspan="${6 + CAP_COLS.length}" class="muted">还没有机器上报智能体。</td></tr>`}</table>
@@ -1941,7 +1947,7 @@ function adminBody() {
             <div class="mc-tags">${Object.entries(n.labels || {}).map(([k, v]) => `<span class="tag">${esc(v ? `${k}:${v}` : k)}</span>`).join("")}</div></td>
           <td>${esc(n.os)}/${esc(n.arch)}</td>
           <td>${n.presence === "online" ? "在线" : "离线"} · ${{ active: "正常", cordoned: "已隔离", revoked: "已吊销" }[n.admin_state]}</td>
-          <td>${(n.agents || []).map((a) => `${esc(agentName(a.kind))} <span class="muted">${esc(a.version)}</span>${a.logged_in === false ? ` <span class="tag warn-tag" title="${esc(loginCmd(a.kind))}">未登录</span>` : ""}`).join("<br>") || "—"}</td>
+          <td>${(n.agents || []).map((a) => `${esc(agentName(a.kind))} <span class="muted">${esc(a.version)}</span>${a.logged_in === false ? ` <span class="tag warn-tag" title="${esc(loginHow(a.kind))}">未登录</span>` : ""}`).join("<br>") || "—"}</td>
           <td class="mono">${esc(n.daemon_version)}</td>
           <td style="white-space:nowrap"><button class="quiet" data-node-rename="${n.id}">改名</button><button class="quiet" data-node-labels="${n.id}">标签</button>${n.admin_state === "active" ? `<button class="quiet" data-action="node-admin" data-id="${n.id}" data-to="cordoned">隔离</button>` : ""}
               ${n.admin_state === "cordoned" ? `<button class="quiet" data-action="node-admin" data-id="${n.id}" data-to="active">恢复</button>` : ""}
