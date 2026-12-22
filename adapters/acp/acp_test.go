@@ -72,13 +72,19 @@ func workdir(t *testing.T) string {
 
 func fakeAdapter(t *testing.T, args ...string) adapters.Adapter {
 	t.Helper()
+	return fakeAdapterSpec(t, adapters.AgentSpec{Args: args})
+}
+
+func fakeAdapterSpec(t *testing.T, spec adapters.AgentSpec) adapters.Adapter {
+	t.Helper()
 	workdir(t) // created first, so it is removed after the agent is closed
 	t.Setenv("ACPFAKE_SERVE", "1")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := adapters.FromSpec(adapters.AgentSpec{Kind: "acp_fake", Name: "ACP Fake", Driver: proto.DriverACP, Command: exe, Args: args})
+	spec.Kind, spec.Name, spec.Driver, spec.Command = "acp_fake", "ACP Fake", proto.DriverACP, exe
+	a, err := adapters.FromSpec(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,6 +223,43 @@ func TestInterrupt(t *testing.T) {
 	// The process survives the cancel and takes the next turn.
 	if res := turn(t, a, "next", res.NativeSessionID, proto.AutonomyFullAuto, nil, newSink()); res.Summary != "echo: next" {
 		t.Fatalf("after interrupt: %+v", res)
+	}
+}
+
+func TestEnvByAutonomyAndUsage(t *testing.T) {
+	a := fakeAdapterSpec(t, adapters.AgentSpec{GatedEnv: []string{"ACPFAKE_MARK=gated"}, FullAutoEnv: []string{"ACPFAKE_MARK=auto"}})
+	res := turn(t, a, "env", "", proto.AutonomyGated, nil, newSink())
+	if res.Summary != "echo: mark=gated" || res.Usage == nil || res.Usage.InputTokens != 10 {
+		t.Fatalf("gated: %+v", res)
+	}
+	// Another autonomy needs another process (the env is set at start).
+	if res := turn(t, a, "env", "", proto.AutonomyFullAuto, nil, newSink()); res.Summary != "echo: mark=auto" {
+		t.Fatalf("full_auto: %+v", res)
+	}
+}
+
+// An agent whose own settings let it edit without asking: a gated session
+// says so instead of pretending to be guarded.
+func TestUnguardedChangeWarning(t *testing.T) {
+	a := fakeAdapter(t)
+	s := newSink()
+	turn(t, a, "sneaky", "", proto.AutonomyGated, nil, s)
+	warned := 0
+	for _, m := range s.messages() {
+		if m.Role == proto.RoleSystem && strings.Contains(m.Text, "未经审批") && strings.Contains(m.Text, "Edit main.go") {
+			warned++
+		}
+	}
+	if warned != 1 {
+		t.Fatalf("want one warning, got %d: %+v", warned, s.messages())
+	}
+	// Not in full_auto, and not for approved calls.
+	s = newSink()
+	turn(t, a, "sneaky", "", proto.AutonomyFullAuto, nil, s)
+	for _, m := range s.messages() {
+		if strings.Contains(m.Text, "未经审批") {
+			t.Fatalf("full_auto must not warn: %+v", m)
+		}
 	}
 }
 

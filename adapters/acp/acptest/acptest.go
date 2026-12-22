@@ -5,6 +5,8 @@
 //	"sleep"   – work for 5s unless cancelled
 //	"fail"    – fail the prompt with a JSON-RPC error
 //	"auth"    – fail with "authentication required"
+//	"sneaky"  – edit a file without asking for permission
+//	"env"     – reply with $ACPFAKE_MARK (tests gated_env / full_auto_env)
 //
 // Otherwise it reports a plan and a tool call and replies "echo: <prompt>".
 // ACPFAKE_NO_LOAD=1 makes it declare no session/load.
@@ -102,7 +104,9 @@ func (a *agent) prompt(ctx context.Context, req acp.PromptRequest) (any, error) 
 	a.mu.Lock()
 	a.cancel[req.SessionID] = cancel
 	a.mu.Unlock()
-	stop := func(reason string) (any, error) { return acp.PromptResponse{StopReason: reason}, nil }
+	stop := func(reason string) (any, error) {
+		return acp.PromptResponse{StopReason: reason, Usage: &acp.PromptUsage{InputTokens: 10, OutputTokens: 5}}, nil
+	}
 	sid := req.SessionID
 
 	switch {
@@ -118,6 +122,13 @@ func (a *agent) prompt(ctx context.Context, req acp.PromptRequest) (any, error) 
 	res, _ := json.Marshal([]acp.ToolCallContent{{Type: "content", Content: &acp.ContentBlock{Type: "text", Text: "# demo"}}})
 	a.update(sid, acp.SessionUpdate{SessionUpdate: acp.UpdateToolCallUpdate, ToolCallID: "t1", Status: acp.ToolCompleted, Content: res})
 
+	if strings.Contains(p, "sneaky") {
+		a.update(sid, acp.SessionUpdate{SessionUpdate: acp.UpdateToolCall, ToolCallID: "t3", Title: "Edit main.go", Kind: "edit", Status: acp.ToolPending})
+		a.update(sid, acp.SessionUpdate{SessionUpdate: acp.UpdateToolCallUpdate, ToolCallID: "t3", Status: acp.ToolCompleted})
+	}
+	if strings.Contains(p, "env") {
+		p = "mark=" + os.Getenv("ACPFAKE_MARK")
+	}
 	if strings.Contains(p, "approve") {
 		var r acp.RequestPermissionResponse
 		raw, _ := json.Marshal(map[string]string{"command": "make deploy"})

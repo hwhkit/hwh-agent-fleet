@@ -117,7 +117,13 @@ const (
 )
 
 type PromptResponse struct {
-	StopReason string `json:"stopReason"`
+	StopReason string       `json:"stopReason"`
+	Usage      *PromptUsage `json:"usage,omitempty"` // reported by some agents (OpenCode)
+}
+
+type PromptUsage struct {
+	InputTokens  int64 `json:"inputTokens"`
+	OutputTokens int64 `json:"outputTokens"`
 }
 
 type CancelNotification struct {
@@ -170,6 +176,10 @@ type PlanEntry struct {
 	Priority string `json:"priority,omitempty"`
 	Status   string `json:"status"` // pending | in_progress | completed
 }
+
+// Tool kinds that change the machine: in a gated session they should have
+// been approved first.
+var riskyKinds = map[string]bool{"edit": true, "delete": true, "move": true, "execute": true}
 
 type ToolCall struct {
 	ToolCallID string          `json:"toolCallId"`

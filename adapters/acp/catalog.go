@@ -22,9 +22,15 @@ func Catalog() []adapters.AgentSpec {
 			Args: []string{"--acp"}, Version: []string{"--version"}},
 		{Kind: "qwen_code", Name: "Qwen Code", Driver: proto.DriverACP, Command: "qwen",
 			Args: []string{"--acp"}, Version: []string{"--version"}},
+		// OpenCode allows edits and commands without asking by default:
+		// gated sessions switch its permissions to "ask" (verified with
+		// 1.19.6: it then sends session/request_permission).
 		{Kind: "opencode", Name: "OpenCode", Driver: proto.DriverACP, Command: "opencode",
-			Args: []string{"acp"}, Version: []string{"--version"}, Login: []string{"auth", "login"}},
+			Args: []string{"acp"}, Version: []string{"--version"}, Login: []string{"auth", "login"},
+			GatedEnv: []string{`OPENCODE_CONFIG_CONTENT={"permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}`}},
+		// GOOSE_MODE: approve asks before every tool, auto runs freely.
 		{Kind: "goose", Name: "Goose", Driver: proto.DriverACP, Command: "goose",
-			Args: []string{"acp"}, Version: []string{"--version"}, Login: []string{"configure"}},
+			Args: []string{"acp"}, Version: []string{"--version"}, Login: []string{"configure"},
+			GatedEnv: []string{"GOOSE_MODE=approve"}, FullAutoEnv: []string{"GOOSE_MODE=auto"}},
 	}
 }

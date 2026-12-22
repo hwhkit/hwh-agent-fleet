@@ -22,6 +22,12 @@ type AgentSpec struct {
 	Status  []string        `json:"status,omitempty"`  // optional: login status command arguments
 	Login   []string        `json:"login,omitempty"`   // optional: login command arguments (login wizard)
 	CLI     *CLITemplate    `json:"cli,omitempty"`     // cli driver only
+	// GatedEnv / FullAutoEnv ("KEY=VALUE") are added to the agent's
+	// environment by autonomy. For ACP agents that do not ask before
+	// editing by default, GatedEnv is what makes them ask (e.g. OpenCode's
+	// OPENCODE_CONFIG_CONTENT permission settings).
+	GatedEnv    []string `json:"gated_env,omitempty"`
+	FullAutoEnv []string `json:"full_auto_env,omitempty"`
 	// MaxAutonomy is full_auto for agents that cannot pause for approvals;
 	// the hub then refuses gated dispatches instead of silently downgrading.
 	MaxAutonomy proto.Autonomy `json:"max_autonomy,omitempty"`

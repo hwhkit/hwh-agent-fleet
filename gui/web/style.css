@@ -221,6 +221,7 @@ label.field { display: grid; gap: 5px; font-size: 12px; font-weight: 500; color:
 .avatar.a-codex { background: linear-gradient(135deg, #3a3a3c, #000); }
 .avatar.a-fake { background: linear-gradient(135deg, #5ac8fa, #007aff); }
 .ai-body { padding-left: 30px; display: grid; gap: 10px; min-width: 0; }
+.ai-body > * { min-width: 0; } /* a long path in a tool line must not widen the column */
 
 .md { font-size: 14px; line-height: 1.68; overflow-wrap: anywhere; min-width: 0; }
 .md > * + * { margin-top: 10px; }

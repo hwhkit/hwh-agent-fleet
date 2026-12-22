@@ -1199,10 +1199,11 @@ function markdown(src) {
 // What a tool call did, in words, for the folded summary line.
 const TOOL_KIND = [
   [/^(bash|shell|exec|run|powershell|command|local_shell)/i, "cmd"],
-  [/^(edit|write|multiedit|notebookedit|apply_patch|patch|create|str_replace)/i, "edit"],
+  [/^(edit|write|multiedit|notebookedit|apply_patch|patch|create|str_replace|delete|move)/i, "edit"],
   [/^(read|view|cat|open)/i, "read"],
   [/^(grep|glob|search|find|ls|list)/i, "search"],
   [/^(webfetch|websearch|fetch|browse|web)/i, "web"],
+  [/^think$/i, "skip"], // ACP "think" steps are not actions
   [/^(task|agent)/i, "agent"],
   [/^(todowrite|todo|update_plan|plan)/i, "plan"],
 ];
@@ -1211,8 +1212,9 @@ const toolKind = (name) => (TOOL_KIND.find(([re]) => re.test(name || "")) || [nu
 
 function toolRun(tools) {
   const counts = {};
-  for (const t of tools) counts[toolKind(t.tool)] = (counts[toolKind(t.tool)] || 0) + 1;
-  const summary = Object.entries(counts).map(([k, n]) => `${TOOL_WORDS[k][0]} ${n} ${TOOL_WORDS[k][1]}`).join("，");
+  // Results belong to the call before them; they are not calls of their own.
+  for (const t of tools) if (t.tool !== "result" && toolKind(t.tool) !== "skip") counts[toolKind(t.tool)] = (counts[toolKind(t.tool)] || 0) + 1;
+  const summary = Object.entries(counts).map(([k, n]) => `${TOOL_WORDS[k][0]} ${n} ${TOOL_WORDS[k][1]}`).join("，") || `${TOOL_WORDS.other[0]} ${tools.length} ${TOOL_WORDS.other[1]}`;
   const last = tools[tools.length - 1];
   return `<details class="toolrun"><summary><span class="tr-icon">${icon("tools")}</span><span class="tr-sum">${esc(summary)}</span>
       <span class="tr-last">${esc(last.text?.split("\n")[0] || last.tool || "")}</span></summary>

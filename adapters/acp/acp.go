@@ -175,7 +175,7 @@ func (a *Adapter) Close() error {
 func (a *Adapter) ensureAgent(spec adapters.TurnSpec) (*agentProc, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if p := a.agent; p != nil && !p.dead() && p.cwd == spec.Workdir {
+	if p := a.agent; p != nil && !p.dead() && p.cwd == spec.Workdir && p.autonomy == spec.Autonomy {
 		return p, nil
 	}
 	if a.agent != nil {
@@ -186,10 +186,17 @@ func (a *Adapter) ensureAgent(spec adapters.TurnSpec) (*agentProc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s not found on PATH", a.spec.Command)
 	}
-	p, err := startAgent(path, a.spec.Args, spec.Workdir, append(os.Environ(), spec.Env...))
+	env := append(os.Environ(), spec.Env...)
+	if spec.Autonomy == proto.AutonomyFullAuto {
+		env = append(env, a.spec.FullAutoEnv...)
+	} else {
+		env = append(env, a.spec.GatedEnv...)
+	}
+	p, err := startAgent(path, a.spec.Args, spec.Workdir, env)
 	if err != nil {
 		return nil, err
 	}
+	p.autonomy = spec.Autonomy
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 	if p.init, err = p.initialize(ctx); err != nil {
@@ -210,7 +217,7 @@ func (a *Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adap
 	if err != nil {
 		return fail(err)
 	}
-	t := &turn{ctx: ctx, spec: spec, sink: sink, tools: map[string]*toolState{}}
+	t := &turn{ctx: ctx, spec: spec, sink: sink, tools: map[string]*toolState{}, agentName: a.name()}
 	t.gate = adapters.NewGate(ctx, sink, spec.TurnID, 0, ctl) // ACP agents wait in-process: never suspend
 	if err := p.ensureSession(ctx, spec, t); err != nil {
 		return fail(err)
@@ -237,6 +244,9 @@ func (a *Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adap
 	err = p.conn.Call(ctx, MethodSessionPrompt, PromptRequest{SessionID: p.session(),
 		Prompt: []ContentBlock{{Type: "text", Text: spec.Prompt}}}, &pr)
 	t.flush()
+	if err == nil && pr.Usage != nil {
+		res.Usage = &proto.Usage{InputTokens: pr.Usage.InputTokens, OutputTokens: pr.Usage.OutputTokens}
+	}
 	last := truncate(strings.TrimSpace(t.lastText()), maxSummary)
 	switch {
 	case t.interrupted.Load() || (err == nil && pr.StopReason == StopCancelled):
@@ -251,6 +261,13 @@ func (a *Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adap
 		res.Outcome, res.Summary = proto.OutcomeSuccess, last
 	}
 	return res, nil
+}
+
+func (a *Adapter) name() string {
+	if a.spec.Name != "" {
+		return a.spec.Name
+	}
+	return string(a.spec.Kind)
 }
 
 // describe turns driver errors into a summary the operator can act on.
@@ -275,12 +292,13 @@ func (a *Adapter) describe(err error) string {
 // ---------------------------------------------------------------- process
 
 type agentProc struct {
-	cmd    *exec.Cmd
-	exited chan struct{}
-	conn   *Conn
-	stderr *tailBuffer
-	cwd    string
-	init   InitializeResponse
+	cmd      *exec.Cmd
+	exited   chan struct{}
+	conn     *Conn
+	stderr   *tailBuffer
+	cwd      string
+	autonomy proto.Autonomy
+	init     InitializeResponse
 
 	mu        sync.Mutex
 	sessionID string
@@ -473,6 +491,7 @@ func cancelled() RequestPermissionResponse {
 type toolState struct {
 	title, kind string
 	reported    bool // result already shown
+	asked       bool // a permission request was made for it
 }
 
 type turn struct {
@@ -482,10 +501,13 @@ type turn struct {
 	gate        *adapters.Gate
 	interrupted atomic.Bool
 
-	mu    sync.Mutex
-	text  strings.Builder // assistant chunks not yet reported
-	last  string
-	tools map[string]*toolState
+	agentName string
+
+	mu     sync.Mutex
+	text   strings.Builder // assistant chunks not yet reported
+	last   string
+	tools  map[string]*toolState
+	warned bool // unapproved-change warning shown this turn
 }
 
 func (t *turn) emit(role proto.MessageRole, tool, text string) {
@@ -570,7 +592,18 @@ func (t *turn) toolResult(ts *toolState, u SessionUpdate) {
 		return
 	}
 	ts.reported = true
+	unguarded := t.spec.Autonomy == proto.AutonomyGated && u.Status == ToolCompleted && !ts.asked &&
+		(riskyKinds[ts.kind] || riskyKinds[u.Kind]) && !t.warned
+	if unguarded {
+		t.warned = true
+	}
 	t.mu.Unlock()
+	if unguarded {
+		// The agent changed something without asking: its own permission
+		// settings allow it. Say so rather than pretend the session is gated.
+		t.emit(proto.RoleSystem, "approval", fmt.Sprintf("注意：%s 未经审批就执行了「%s」。它自己的权限设置允许这样做，"+
+			"「关键节点暂停审批」对它没有完全生效；请在节点 policy.json 里为它配置 gated_env，让它执行前先请求许可。", t.agentName, ts.title))
+	}
 	var items []ToolCallContent
 	_ = json.Unmarshal(u.Content, &items)
 	var text, paths []string
@@ -619,7 +652,13 @@ func (t *turn) permission(req RequestPermissionRequest) RequestPermissionRespons
 	t.flush()
 	title := req.ToolCall.Title
 	t.mu.Lock()
-	if ts := t.tools[req.ToolCall.ToolCallID]; ts != nil && title == "" {
+	ts := t.tools[req.ToolCall.ToolCallID]
+	if ts == nil {
+		ts = &toolState{title: title, kind: req.ToolCall.Kind}
+		t.tools[req.ToolCall.ToolCallID] = ts
+	}
+	ts.asked = true
+	if title == "" {
 		title = ts.title
 	}
 	t.mu.Unlock()
