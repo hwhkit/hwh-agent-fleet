@@ -137,7 +137,8 @@ func (m *SessionManager) start(cmd proto.CommandPayload, b *proto.SessionStartBo
 		m.startTailer(id)
 		return
 	}
-	if _, ok := adapters.Get(b.AgentKind); !ok {
+	a, ok := adapters.Get(b.AgentKind)
+	if !ok {
 		reject(proto.ErrUnsupported, "no adapter for %s on this node", b.AgentKind)
 		return
 	}
@@ -163,6 +164,11 @@ func (m *SessionManager) start(cmd proto.CommandPayload, b *proto.SessionStartBo
 		return
 	}
 	autonomy := proto.ResolveAutonomy(b.Autonomy, "", "", d.policy.MaxAutonomy)
+	if autonomy == proto.AutonomyGated && a.Capabilities().FullAutoOnly {
+		// Never run a gated session unguarded (the hub refuses these too).
+		reject(proto.ErrUnsupported, "%s cannot pause for approvals: it only runs full_auto", b.AgentKind)
+		return
+	}
 	d.emit(proto.EvtCommandAccepted, id, cmd.CommandID, proto.EmptyBody{})
 
 	fail := func(err error) {
@@ -174,6 +180,9 @@ func (m *SessionManager) start(cmd proto.CommandPayload, b *proto.SessionStartBo
 	}
 	spec := runner.Spec{SessionID: id, AgentKind: b.AgentKind, Workdir: workdir, Autonomy: autonomy,
 		AgentOptions: d.policy.AgentOptions[b.AgentKind]}
+	if as, ok := adapters.SpecOf(b.AgentKind); ok {
+		spec.Agent = &as // the runner builds the adapter from it
+	}
 	meta := runner.Meta{SessionID: id, AgentKind: b.AgentKind, State: proto.SessionPending,
 		NativeSessionID: b.NativeResumeID}
 	if err := runner.WriteJSONAtomic(filepath.Join(dir, runner.SpecFile), spec); err != nil {
@@ -205,12 +214,22 @@ func (m *SessionManager) send(cmd proto.CommandPayload, b *proto.SessionSendBody
 	}
 	if m.alive(id) {
 		r, err := m.ctl(id, runner.ControlRequest{Op: runner.OpSend, TurnID: b.TurnID, Text: b.Text})
-		if err != nil || !r.OK {
+		switch {
+		case err == nil && r.OK:
+			done()
+			return
+		case (err == nil && r.Error == runner.ErrExiting || errors.Is(err, errNoRunner)) && m.waitGone(id, 10*time.Second):
+			// The runner's idle exit raced the follow-up, which it did not
+			// take: start a fresh runner below.
+			m.d.log.Info("runner exited during follow-up; restarting it", "session", id)
+			if meta, err = runner.ReadMeta(m.dir(id)); err != nil {
+				reject(proto.ErrInternal, "%v", err)
+				return
+			}
+		default:
 			reject(proto.ErrInvalidTransition, "%s", errText(r, err))
 			return
 		}
-		done()
-		return
 	}
 	if !proto.AcceptsFollowUp(meta.State) {
 		reject(proto.ErrInvalidTransition, "session is %s; cannot accept a follow-up", meta.State)
@@ -367,6 +386,16 @@ func (m *SessionManager) spawn(id string) error {
 	return nil
 }
 
+// waitGone waits up to d for the session's runner to stop answering.
+func (m *SessionManager) waitGone(id string, d time.Duration) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if !m.alive(id) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *SessionManager) alive(id string) bool {
 	c, err := ipc.Dial(m.sock(id), time.Second)
 	if err != nil {
@@ -376,11 +405,15 @@ func (m *SessionManager) alive(id string) bool {
 	return true
 }
 
+// errNoRunner means the runner could not be reached or left without an
+// answer, so it did not take the request.
+var errNoRunner = errors.New("runner not reachable")
+
 func (m *SessionManager) ctl(id string, req runner.ControlRequest) (runner.ControlResponse, error) {
 	var resp runner.ControlResponse
 	c, err := ipc.Dial(m.sock(id), 2*time.Second)
 	if err != nil {
-		return resp, err
+		return resp, fmt.Errorf("%w: %v", errNoRunner, err)
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
@@ -392,7 +425,10 @@ func (m *SessionManager) ctl(id string, req runner.ControlRequest) (runner.Contr
 	sc := bufio.NewScanner(c)
 	sc.Buffer(make([]byte, 64*1024), proto.MaxFrameBytes)
 	if !sc.Scan() {
-		return resp, fmt.Errorf("runner closed control connection: %v", sc.Err())
+		if sc.Err() == nil { // EOF: the runner went away without answering
+			return resp, fmt.Errorf("%w: closed the control connection", errNoRunner)
+		}
+		return resp, fmt.Errorf("runner control connection: %v", sc.Err())
 	}
 	err = json.Unmarshal(sc.Bytes(), &resp)
 	return resp, err

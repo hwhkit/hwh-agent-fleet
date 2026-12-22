@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"agentfleet/adapters"
 	"agentfleet/proto"
 )
 
@@ -71,6 +72,10 @@ type Record struct {
 	Body   json.RawMessage `json:"body,omitempty"`
 }
 
+// ErrExiting is the control error of a runner that is shutting down after
+// its idle timeout; the daemon waits for it to exit and starts a new one.
+const ErrExiting = "runner is exiting"
+
 // Spec is spec.json.
 type Spec struct {
 	SessionID    string            `json:"session_id"`
@@ -79,6 +84,8 @@ type Spec struct {
 	Autonomy     proto.Autonomy    `json:"autonomy"` // already capped by node policy
 	Env          []string          `json:"env,omitempty"`
 	AgentOptions map[string]string `json:"agent_options,omitempty"` // from node policy
+	// Agent is set when the agent comes from a policy definition (V0.8).
+	Agent *adapters.AgentSpec `json:"agent,omitempty"`
 }
 
 // Turn is turn.json.

@@ -40,8 +40,10 @@ type Adapter struct{}
 
 func (*Adapter) Kind() proto.AgentKind { return proto.AgentClaudeCode }
 
+func (*Adapter) Info() adapters.Info { return adapters.Info{Name: "Claude Code"} }
+
 func (*Adapter) Capabilities() adapters.Capabilities {
-	return adapters.Capabilities{Resume: true, Interrupt: true, Approvals: adapters.ApprovalsNone,
+	return adapters.Capabilities{Resume: true, Interrupt: true, Approvals: adapters.ApprovalsNative,
 		StructuredOutput: true, PlanUpdates: true, Usage: true, Observe: true, Interactive: true}
 }
 

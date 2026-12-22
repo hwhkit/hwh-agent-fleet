@@ -147,8 +147,8 @@ func (s *SQLite) CreateDispatch(ctx context.Context, req proto.CreateDispatchReq
 	if strings.TrimSpace(req.Instruction) == "" {
 		return resp, badRequest("instruction is required")
 	}
-	if req.Target.AgentKind == "" || req.Target.ProjectID == "" {
-		return resp, badRequest("target.agent_kind and target.project_id are required")
+	if err := checkTarget(req.Target); err != nil {
+		return resp, err
 	}
 	if req.WorkdirMode == "" {
 		req.WorkdirMode = proto.WorkdirInPlace
@@ -187,7 +187,7 @@ func (s *SQLite) CreateDispatch(ctx context.Context, req proto.CreateDispatchReq
 			WorkdirMode: req.WorkdirMode, GoalGroupID: req.GoalGroupID, CreatedBy: actor, CreatedAt: nowT}
 
 		if len(plans) == 0 {
-			return &proto.APIError{Code: proto.ErrUnsupported, Message: "no node matched the target",
+			return &proto.APIError{Code: proto.ErrUnsupported, Message: noTargetMessage("no node matched the target", resp.Skipped),
 				Details: map[string]any{"skipped": resp.Skipped}}
 		}
 
@@ -292,7 +292,7 @@ func (s *SQLite) RetryDispatch(ctx context.Context, id string, nodeIDs []string,
 		}
 		resp.Dispatch, resp.Skipped = d, dp.preview.Skipped
 		if len(dp.preview.Targets) == 0 {
-			return &proto.APIError{Code: proto.ErrUnsupported, Message: "no node can run the retry",
+			return &proto.APIError{Code: proto.ErrUnsupported, Message: noTargetMessage("no node can run the retry", resp.Skipped),
 				Details: map[string]any{"skipped": resp.Skipped}}
 		}
 		if resp.Sessions, err = t.startSessions(d, req, dp.project, dp.preview.Autonomy, dp.preview.Targets, nil); err != nil {
@@ -547,12 +547,50 @@ func (t *txn) resolveTargets(sel proto.TargetSelector) ([]proto.Node, error) {
 }
 
 func hasAgent(agents []proto.AgentInstall, k proto.AgentKind) bool {
-	for _, a := range agents {
-		if a.Kind == k {
-			return true
+	_, ok := proto.FindAgent(agents, k)
+	return ok
+}
+
+func fullAutoOnly(agents []proto.AgentInstall, k proto.AgentKind) bool {
+	a, _ := proto.FindAgent(agents, k)
+	return a.MaxAutonomy == proto.AutonomyFullAuto
+}
+
+func checkTarget(tg proto.TargetSelector) error {
+	if tg.AgentKind == "" || tg.ProjectID == "" {
+		return badRequest("target.agent_kind and target.project_id are required")
+	}
+	if !proto.ValidAgentKind(tg.AgentKind) {
+		return badRequest("target.agent_kind must be lowercase letters, digits and underscores")
+	}
+	return nil
+}
+
+// noTargetMessage appends the skip reason when every node was skipped for
+// the same one, so the operator sees why without opening the details.
+func noTargetMessage(msg string, skipped []proto.SkippedTarget) string {
+	if len(skipped) == 0 {
+		return msg
+	}
+	for _, s := range skipped[1:] {
+		if s.Reason != skipped[0].Reason {
+			return msg
 		}
 	}
-	return false
+	return msg + ": " + skipped[0].Reason
+}
+
+// agentLacks reports whether the session's agent declared its capabilities
+// on its node and cap is not among them (V0.8). Unknown means allowed.
+func (t *txn) agentLacks(sess proto.Session, cap string) (bool, error) {
+	n, err := scanNode(t.row(`SELECT `+nodeCols+` FROM nodes WHERE id = ?`, sess.NodeID))
+	if isNoRows(err) {
+		return false, nil // the node is gone; the command will just never run
+	} else if err != nil {
+		return false, err
+	}
+	a, ok := proto.FindAgent(n.Agents, sess.AgentKind)
+	return ok && a.Lacks(cap), nil
 }
 
 func titleOf(instr string) string {
@@ -639,6 +677,12 @@ func (s *SQLite) FollowUp(ctx context.Context, sessionID, text, actor string) (p
 		if !proto.AcceptsFollowUp(sess.State) {
 			return &proto.TransitionError{Machine: "Session", From: string(sess.State), To: string(proto.SessionRunning)}
 		}
+		if lacks, err := t.agentLacks(sess, proto.AgentCapResume); err != nil {
+			return err
+		} else if lacks {
+			return &proto.APIError{Code: proto.ErrUnsupported, Message: string(sess.AgentKind) + " cannot continue a conversation; start a new task",
+				Details: map[string]any{"reason": "no_resume"}}
+		}
 		// One turn at a time (review U-12): the node would reject a second
 		// session.send, leaving that turn stuck in "waiting for node" forever.
 		var inflight string
@@ -707,6 +751,12 @@ func (t *txn) sessionAction(sessionID, action, actor string) (proto.Session, err
 		case "interrupt":
 			if !proto.SessionMachine.Can(sess.State, proto.SessionIdle) || sess.State == proto.SessionPending {
 				return &proto.TransitionError{Machine: "Session", From: string(sess.State), To: string(proto.SessionIdle)}
+			}
+			if lacks, err := t.agentLacks(sess, proto.AgentCapInterrupt); err != nil {
+				return err
+			} else if lacks {
+				return &proto.APIError{Code: proto.ErrUnsupported, Message: string(sess.AgentKind) + " cannot interrupt a turn; stop the session instead",
+					Details: map[string]any{"reason": "no_interrupt"}}
 			}
 			kind = proto.CmdSessionInterrupt
 		case "stop":

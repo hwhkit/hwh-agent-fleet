@@ -1,9 +1,20 @@
 package proto
 
-import "time"
+import (
+	"regexp"
+	"time"
+)
 
-// AgentKind is layer 3 of the five-layer model.
+// AgentKind is layer 3 of the five-layer model. It is an open string (V0.8):
+// besides the constants below, nodes may report agents from the built-in
+// catalog or from definitions in their local policy.
 type AgentKind string
+
+var agentKindRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// ValidAgentKind checks the format only: lowercase letters, digits and
+// underscores, starting with a letter, at most 32 characters.
+func ValidAgentKind(k AgentKind) bool { return agentKindRE.MatchString(string(k)) }
 
 const (
 	AgentClaudeCode      AgentKind = "claude_code"
@@ -80,12 +91,62 @@ type Resources struct {
 	DiskFree uint64  `json:"disk_free"`
 }
 
+// Agent drivers (V0.8): how a node talks to an agent.
+const (
+	DriverNative = "native" // a dedicated adapter (Claude Code, Codex, ...)
+	DriverACP    = "acp"    // Agent Client Protocol over stdio
+	DriverCLI    = "cli"    // one-shot command line template
+)
+
+// Agent capabilities reported in AgentInstall.Caps (V0.8). The console hides
+// actions an agent does not support and the hub refuses them.
+const (
+	AgentCapResume    = "resume"    // follow-up turns continue the conversation
+	AgentCapInterrupt = "interrupt" // a running turn can be interrupted
+	AgentCapApprovals = "approvals" // can pause for operator approval (gated)
+	AgentCapPlan      = "plan"      // reports plan updates
+	AgentCapUsage     = "usage"     // reports token usage
+	AgentCapObserve   = "observe"   // local sessions can be observed
+)
+
 // AgentInstall is an agent detected on a node.
 type AgentInstall struct {
 	Kind     AgentKind `json:"kind"`
 	Version  string    `json:"version"`
 	Path     string    `json:"path"`
 	LoggedIn *bool     `json:"logged_in,omitempty"` // nil = unknown
+	// V0.8, all optional; older daemons leave them empty.
+	Name   string `json:"name,omitempty"`   // display name
+	Driver string `json:"driver,omitempty"` // native | acp | cli
+	// Caps lists AgentCap* values. null means not reported (older daemon):
+	// nothing is gated then. Not omitempty, so an agent with no capability
+	// at all still reports [].
+	Caps        []string `json:"caps"`
+	MaxAutonomy Autonomy `json:"max_autonomy,omitempty"` // full_auto when the agent cannot pause for approvals
+}
+
+// Lacks reports whether the install declares its capabilities and cap is
+// not among them. Unreported capabilities never gate anything.
+func (a AgentInstall) Lacks(cap string) bool {
+	if a.Caps == nil {
+		return false
+	}
+	for _, c := range a.Caps {
+		if c == cap {
+			return false
+		}
+	}
+	return true
+}
+
+// FindAgent returns the install of kind k, if any.
+func FindAgent(agents []AgentInstall, k AgentKind) (AgentInstall, bool) {
+	for _, a := range agents {
+		if a.Kind == k {
+			return a, true
+		}
+	}
+	return AgentInstall{}, false
 }
 
 type MachineGroup struct {

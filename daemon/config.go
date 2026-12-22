@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"agentfleet/adapters"
 	"agentfleet/daemon/runner"
 	"agentfleet/proto"
 )
@@ -38,6 +39,10 @@ type Policy struct {
 	// or "*_SECRET") that runners and agents never inherit from the daemon.
 	// nil means DefaultEnvDeny; an explicit [] disables filtering.
 	EnvDeny []string `json:"env_deny,omitempty"`
+	// Agents defines extra agents run by a registered driver (V0.8). Only
+	// this local file can define a command line; the hub refers to agents
+	// by kind. allowed_agents still applies to them.
+	Agents []adapters.AgentSpec `json:"agents,omitempty"`
 }
 
 // DefaultEnvDeny keeps hub credentials that may sit in the same service

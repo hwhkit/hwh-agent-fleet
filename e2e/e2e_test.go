@@ -21,6 +21,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"agentfleet/adapters"
 	"agentfleet/adapters/fake"
 	"agentfleet/daemon"
 	"agentfleet/daemon/runner"
@@ -239,6 +240,14 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal("offline node must leave the session pending")
 	}
 
+	// V0.8: the node's local policy defines a second agent through the fake
+	// driver, one that cannot pause for approvals.
+	pol, _ := json.Marshal(daemon.Policy{MaxAutonomy: proto.AutonomyFullAuto, Agents: []adapters.AgentSpec{{
+		Kind: fakeAuto, Name: "Fake Auto", Driver: "fake", Args: []string{"no_resume"}, MaxAutonomy: proto.AutonomyFullAuto}}})
+	if err := os.WriteFile(np.Policy(), pol, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	// 2. Node comes online, claims and runs it.
 	n := e.startDaemon(np)
 	got := e.waitState(s1.ID, proto.SessionIdle)
@@ -297,6 +306,11 @@ func TestEndToEnd(t *testing.T) {
 	if a := nodeView.Agents[0]; a.LoggedIn == nil || *a.LoggedIn {
 		t.Fatalf("agent login state should be reported as logged out: %+v", a)
 	}
+	checkAgentRegistry(t, e, nodeView, func(kind proto.AgentKind, autonomy proto.Autonomy) proto.CreateDispatchRequest {
+		r := dreq("registry check", autonomy)
+		r.Target.AgentKind = kind
+		return r
+	})
 
 	// 3. Follow-up turn on the same native session. The agent was logged in
 	// meanwhile; the end of the turn re-detects agents (V0.7.1), so the
@@ -539,7 +553,7 @@ func TestEndToEnd(t *testing.T) {
 
 	var es proto.EmergencyState
 	e.do("POST", "/v1/api/emergency-stop", proto.EmergencyStopRequest{Engaged: true, Reason: "drill"}, &es)
-	if !es.Engaged || es.Stopped != 2 { // s1 and s3 are idle
+	if !es.Engaged || es.Stopped != 3 { // s1, s3 and the fake_auto session are idle
 		t.Fatalf("emergency: %+v", es)
 	}
 	e.waitState(s1.ID, proto.SessionStopped)
@@ -595,6 +609,75 @@ func TestEndToEnd(t *testing.T) {
 }
 
 // waitMessage waits for a session.message whose text contains sub.
+const fakeAuto proto.AgentKind = "fake_auto"
+
+// checkAgentRegistry covers V0.8 round 1: agents report driver, capabilities
+// and autonomy ceiling; the hub refuses a gated dispatch to an agent that
+// cannot pause for approvals, with the reason, and the full_auto one runs
+// through a runner that builds the adapter from the policy definition.
+func checkAgentRegistry(t *testing.T, e *env, n proto.Node, req func(proto.AgentKind, proto.Autonomy) proto.CreateDispatchRequest) {
+	t.Helper()
+	native, ok1 := proto.FindAgent(n.Agents, fake.Kind)
+	auto, ok2 := proto.FindAgent(n.Agents, fakeAuto)
+	if !ok1 || !ok2 {
+		t.Fatalf("agents: %+v", n.Agents)
+	}
+	if native.Driver != proto.DriverNative || native.MaxAutonomy != "" || native.Lacks(proto.AgentCapApprovals) || native.Lacks(proto.AgentCapResume) {
+		t.Fatalf("fake agent: %+v", native)
+	}
+	if auto.Name != "Fake Auto" || auto.Driver != "fake" || auto.MaxAutonomy != proto.AutonomyFullAuto ||
+		!auto.Lacks(proto.AgentCapApprovals) || !auto.Lacks(proto.AgentCapObserve) || !auto.Lacks(proto.AgentCapResume) ||
+		auto.Lacks(proto.AgentCapInterrupt) {
+		t.Fatalf("fake_auto agent: %+v", auto)
+	}
+
+	var pv proto.DispatchPreview
+	e.do("POST", "/v1/api/dispatches/preview", req(fakeAuto, proto.AutonomyGated), &pv)
+	if len(pv.Targets) != 0 || len(pv.Skipped) != 1 || !strings.Contains(pv.Skipped[0].Reason, "cannot pause for approvals") {
+		t.Fatalf("gated preview: %+v", pv)
+	}
+	code, apiErr := e.doError("POST", "/v1/api/dispatches", req(fakeAuto, proto.AutonomyGated))
+	if code != http.StatusUnprocessableEntity || apiErr.Code != proto.ErrUnsupported || !strings.Contains(apiErr.Message, "fake_auto cannot pause for approvals") {
+		t.Fatalf("gated dispatch to fake_auto: %d %+v", code, apiErr)
+	}
+	if code, apiErr = e.doError("POST", "/v1/api/dispatches", req("Not-A-Kind", "")); code != http.StatusBadRequest {
+		t.Fatalf("malformed agent kind: %d %+v", code, apiErr)
+	}
+
+	var resp proto.CreateDispatchResponse
+	e.do("POST", "/v1/api/dispatches", req(fakeAuto, proto.AutonomyFullAuto), &resp)
+	if len(resp.Sessions) != 1 {
+		t.Fatalf("full_auto dispatch to fake_auto: %+v", resp)
+	}
+	got := e.waitState(resp.Sessions[0].ID, proto.SessionIdle)
+	if got.Summary != "echo: registry check" || got.AgentKind != fakeAuto {
+		t.Fatalf("fake_auto session: %+v", got)
+	}
+	// It declared no resume: the hub refuses a follow-up instead of queueing
+	// a turn the agent would start from scratch.
+	code, apiErr = e.doError("POST", "/v1/api/sessions/"+got.ID+"/messages", proto.SendMessageRequest{Text: "more"})
+	if code != http.StatusUnprocessableEntity || apiErr.Details["reason"] != "no_resume" {
+		t.Fatalf("follow-up without resume: %d %+v", code, apiErr)
+	}
+}
+
+// doError sends a request expected to fail and returns the status and error.
+func (e *env) doError(method, path string, body any) (int, proto.APIError) {
+	e.t.Helper()
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest(method, e.url+path, bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var er proto.ErrorResponse
+	_ = json.NewDecoder(resp.Body).Decode(&er)
+	return resp.StatusCode, er.Error
+}
+
 func (e *env) waitMessage(sessionID, sub string) {
 	e.t.Helper()
 	deadline := time.Now().Add(30 * time.Second)

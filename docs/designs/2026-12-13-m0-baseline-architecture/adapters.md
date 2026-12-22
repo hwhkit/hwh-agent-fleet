@@ -45,7 +45,11 @@ type Transcriber interface {
 
 Claude 的 `Transcript` 读取 `<config>/projects/*/<session>.jsonl`：保留用户输入、助手文本和工具调用（工具名 + 最有代表性的一个参数），跳过工具结果、thinking 和 Claude Code 自己的 `<command-…>`/`<system-reminder>` 包装；单条文本截到 8000 字，单次最多约 384 KiB。
 
-`Capabilities`：`Resume`、`Interrupt`、`Approvals(none|native)`、`StructuredOutput`、`PlanUpdates`、`Usage`、`Observe`、`Interactive(PTY)`。
+`Capabilities`：`Resume`、`Interrupt`、`Approvals(none|native)`、`StructuredOutput`、`PlanUpdates`、`Usage`、`Observe`、`Interactive(PTY)`、`FullAutoOnly`（V0.8：既不能审批也没有受限沙箱，Hub 拒绝以 `gated` 派发）。
+
+V0.8 起 daemon 用 `adapters.Describe` 把它们写进 `node.inventory`：`caps` 列表、`driver`、`name`（适配器可实现 `Info()`）和 `max_autonomy`。Codex 没有审批往返但 `gated` 有只读沙箱，所以不是 `FullAutoOnly`。
+
+**驱动与智能体定义（V0.8）**：`adapters.RegisterDriver(name, func(AgentSpec) (Adapter, error))` 注册驱动；节点 `policy.json` 的 `agents[]` 用 `AgentSpec`（`kind`、`name`、`driver`、`command`、`args`、`version`、`status`、`login`、`cli`、`max_autonomy`）定义更多智能体，daemon 启动时注册，`allowed_agents` 同样适用。命令行只能写在本地策略里，Hub 只按 `kind` 引用。runner 由 `spec.json` 里的 `agent` 字段重建适配器。设计见 `docs/designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md` §4。
 Hub 依据节点上报的能力决定 GUI 上哪些按钮可用；节点收到不支持的指令必须 `rejected(unsupported)`。
 
 ### 规范化事件（runner → daemon，`events.jsonl` 每行一条）
@@ -98,7 +102,7 @@ Claude 的授权问题经 `--permission-prompts host --permission-prompt-tool mc
 
 | 文件 | 内容 |
 |---|---|
-| `spec.json` | 静态规格：agent、workdir、生效自治档位（已按节点 policy 封顶）、`agent_options` |
+| `spec.json` | 静态规格：agent、workdir、生效自治档位（已按节点 policy 封顶）、`agent_options`；来自策略定义的智能体另带 `agent`（V0.8） |
 | `meta.json` | `{session_id, pid, started_at, agent_kind, native_session_id, state, state_version, turn_in_flight}` |
 | `turn.json` | 待执行回合 `{turn_id, text}`；runner 启动时读取并删除（启动、恢复、runner 不在时的追加指令都走它） |
 | `events.jsonl` | 规范化事件；daemon 按 `tail.offset` 增量读取，事件 ID 由 `session_id + rseq` 确定性生成，崩溃后重放会被 Hub 去重 |

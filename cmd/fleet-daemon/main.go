@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"agentfleet/daemon"
 	"agentfleet/daemon/runner"
 	"agentfleet/daemon/service"
+	"agentfleet/proto"
 )
 
 var version = "dev"
@@ -135,6 +137,14 @@ func doctor() {
 	} else {
 		fmt.Println("node:    not enrolled")
 	}
+	if pol, err := daemon.LoadPolicy(p); err != nil {
+		fmt.Printf("policy:  %v\n", err)
+	} else {
+		pol.ApplyExtraPaths()
+		for _, err := range adapters.RegisterSpecs(pol.Agents) {
+			fmt.Printf("policy:  agent definition ignored: %v\n", err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, a := range adapters.All() {
@@ -143,7 +153,12 @@ func doctor() {
 			fmt.Printf("agent %-18s not available\n", a.Kind())
 			continue
 		}
+		adapters.Describe(a, inst)
 		fmt.Printf("agent %-18s %s  %s\n", a.Kind(), inst.Version, inst.Path)
+		fmt.Printf("      %-18s driver %s, caps %s\n", "", inst.Driver, strings.Join(inst.Caps, ","))
+		if inst.MaxAutonomy == proto.AutonomyFullAuto {
+			fmt.Printf("      %-18s full_auto only (no approvals)\n", "")
+		}
 		if a.Capabilities().Observe {
 			if list, err := a.Discover(ctx); err == nil {
 				fmt.Printf("      %-18s %d local session(s) visible to --observe\n", "", len(list))

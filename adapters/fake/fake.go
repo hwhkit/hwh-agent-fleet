@@ -5,6 +5,13 @@
 //	"fail"    – end the turn with an error
 //	"approve" – in gated mode, request an approval and wait for the decision
 //	            (suspends after AGENT_FLEET_FAKE_APPROVAL_WINDOW, if set)
+//
+// The package also registers the "fake" driver, so node policy can define
+// more fake agents (tests use it for a full_auto-only agent):
+//
+//	"agents": [{"kind": "fake_auto", "driver": "fake", "max_autonomy": "full_auto"}]
+//
+// Spec args "no_resume" and "no_interrupt" drop those capabilities.
 package fake
 
 import (
@@ -24,24 +31,49 @@ import (
 
 const Kind proto.AgentKind = "fake"
 
-func init() { adapters.Register(Adapter{}) }
+func init() {
+	adapters.Register(Adapter{})
+	adapters.RegisterDriver("fake", func(s adapters.AgentSpec) (adapters.Adapter, error) {
+		a := Adapter{kind: s.Kind}
+		for _, arg := range s.Args {
+			switch arg {
+			case "no_resume":
+				a.noResume = true
+			case "no_interrupt":
+				a.noInterrupt = true
+			}
+		}
+		return a, nil
+	})
+}
 
-type Adapter struct{}
+// Adapter is the fake agent; kind is set when built from a spec.
+type Adapter struct {
+	kind                  proto.AgentKind
+	noResume, noInterrupt bool
+}
 
-func (Adapter) Kind() proto.AgentKind { return Kind }
+func (a Adapter) Kind() proto.AgentKind {
+	if a.kind != "" {
+		return a.kind
+	}
+	return Kind
+}
 
-func (Adapter) Capabilities() adapters.Capabilities {
-	return adapters.Capabilities{Resume: true, Interrupt: true, Approvals: adapters.ApprovalsNative,
-		StructuredOutput: true, PlanUpdates: true, Observe: true}
+func (Adapter) Info() adapters.Info { return adapters.Info{Name: "Fake"} }
+
+func (a Adapter) Capabilities() adapters.Capabilities {
+	return adapters.Capabilities{Resume: !a.noResume, Interrupt: !a.noInterrupt, Approvals: adapters.ApprovalsNative,
+		StructuredOutput: true, PlanUpdates: true, Observe: a.kind == ""} // spec-built ones do not observe
 }
 
 // Detect only advertises the fake agent when AGENT_FLEET_FAKE=1, so production
 // nodes never offer it to the hub even though the binary contains it.
-func (Adapter) Detect(context.Context) (*proto.AgentInstall, error) {
+func (a Adapter) Detect(context.Context) (*proto.AgentInstall, error) {
 	if os.Getenv("AGENT_FLEET_FAKE") != "1" {
 		return nil, adapters.ErrUnsupported
 	}
-	inst := &proto.AgentInstall{Kind: Kind, Version: "1.0.0", Path: "builtin"}
+	inst := &proto.AgentInstall{Kind: a.Kind(), Version: "1.0.0", Path: "builtin"}
 	// AGENT_FLEET_FAKE_LOGGED_IN=0/1 simulates the agent's login state.
 	if v := os.Getenv("AGENT_FLEET_FAKE_LOGGED_IN"); v != "" {
 		in := v == "1"
@@ -52,9 +84,9 @@ func (Adapter) Detect(context.Context) (*proto.AgentInstall, error) {
 
 // Discover returns the sessions listed in the JSON file named by
 // AGENT_FLEET_FAKE_OBSERVED (tests use it to simulate passive observation).
-func (Adapter) Discover(context.Context) ([]proto.ObservedSession, error) {
+func (a Adapter) Discover(context.Context) ([]proto.ObservedSession, error) {
 	path := os.Getenv("AGENT_FLEET_FAKE_OBSERVED")
-	if os.Getenv("AGENT_FLEET_FAKE") != "1" || path == "" {
+	if os.Getenv("AGENT_FLEET_FAKE") != "1" || path == "" || a.kind != "" {
 		return nil, adapters.ErrUnsupported
 	}
 	b, err := os.ReadFile(path)

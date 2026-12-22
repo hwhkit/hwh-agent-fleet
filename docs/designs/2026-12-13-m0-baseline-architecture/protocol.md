@@ -161,7 +161,7 @@ sequenceDiagram
 | `approval.requested` | `{approval_id, turn_id, tool, summary, detail}` | 新建 Approval(pending) |
 | `approval.resolved` | `{approval_id, state, decided_by}` | 节点侧自动批准/超时 |
 | `git.summary` | `{branch, head, ahead, behind, dirty_files, insertions, deletions}` | runner 在每个回合结束后用只读 git 命令（`--no-optional-locks`）采集，先于 `turn.completed` 上报；Hub 存到 `Session.git_summary`，卡片与详情抽屉展示 |
-| `node.inventory` | `{agents[AgentInstall], projects[ProjectLocation], resources}` | 刷新节点能力。`AgentInstall.logged_in` 取自智能体 CLI 自己的状态命令（Claude Code：`claude auth status`），不读凭据文件；缺省表示未知。daemon 每 10 分钟、以及每个回合结束后重新探测，有变化才上报（V0.7.1） |
+| `node.inventory` | `{agents[AgentInstall], projects[ProjectLocation], resources}` | 刷新节点能力。`AgentInstall.logged_in` 取自智能体 CLI 自己的状态命令（Claude Code：`claude auth status`），不读凭据文件；缺省表示未知。daemon 每 10 分钟、以及每个回合结束后重新探测，有变化才上报（V0.7.1）。V0.8 起 `AgentInstall` 另有可选字段 `name`（显示名）、`driver`（`native` / `acp` / `cli` 或节点注册的驱动名）、`caps`（`resume` / `interrupt` / `approvals` / `plan` / `usage` / `observe`；新 daemon 总是发送，无能力时为 `[]`，老 daemon 不发即为未知，Hub 不据此拦截）、`max_autonomy`（`full_auto` 表示智能体不能中途暂停审批）。`agent_kind` 不再是封闭枚举，Hub 只校验格式（小写字母开头，小写字母、数字、下划线，最多 32 字符） |
 | `node.upgrade` | `{state, version, error?}` | Upgrade 状态机 |
 | `outbox.dropped` | `{from_seq, to_seq, count}` | 记录数据缺失 |
 

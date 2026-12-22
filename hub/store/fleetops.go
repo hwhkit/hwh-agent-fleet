@@ -59,6 +59,9 @@ func (t *txn) planDispatch(req proto.CreateDispatchRequest) (dispatchPlan, error
 			skip(proto.ErrForbidden, "node is "+string(n.AdminState))
 		case n.Agents != nil && !hasAgent(n.Agents, req.Target.AgentKind):
 			skip(proto.ErrUnsupported, string(req.Target.AgentKind)+" not installed")
+		case dp.preview.Autonomy == proto.AutonomyGated && fullAutoOnly(n.Agents, req.Target.AgentKind):
+			// Refuse rather than silently run it unguarded (V0.8 §4.3).
+			skip(proto.ErrUnsupported, string(req.Target.AgentKind)+" cannot pause for approvals; dispatch it as full_auto")
 		case locs[n.ID] == "":
 			skip(proto.ErrUnsupported, "project has no location on this node")
 		default:
@@ -76,8 +79,8 @@ func (t *txn) planDispatch(req proto.CreateDispatchRequest) (dispatchPlan, error
 // PreviewDispatch is the dry run behind the GUI's confirm step (review U-15).
 func (s *SQLite) PreviewDispatch(ctx context.Context, req proto.CreateDispatchRequest) (proto.DispatchPreview, error) {
 	var out proto.DispatchPreview
-	if req.Target.AgentKind == "" || req.Target.ProjectID == "" {
-		return out, badRequest("target.agent_kind and target.project_id are required")
+	if err := checkTarget(req.Target); err != nil {
+		return out, err
 	}
 	err := s.tx(ctx, func(t *txn) error {
 		dp, err := t.planDispatch(req)

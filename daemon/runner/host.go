@@ -64,6 +64,7 @@ type host struct {
 	inFlight    bool
 	ctl         chan adapters.Control
 	stopReq     bool
+	exiting     bool // idle exit decided: refuse new turns so none is lost
 	wakeCh      chan struct{}
 	done        chan struct{}
 	closeDoneFn sync.Once
@@ -80,6 +81,12 @@ func newHost(dir, sock string, log *slog.Logger) (*host, error) {
 	}
 	h.meta = m
 	a, ok := adapters.Get(h.spec.AgentKind)
+	if !ok && h.spec.Agent != nil && h.spec.Agent.Kind == h.spec.AgentKind {
+		if a, err = adapters.FromSpec(*h.spec.Agent); err != nil {
+			return nil, err
+		}
+		ok = true
+	}
 	if !ok {
 		return nil, fmt.Errorf("no adapter for %s", h.spec.AgentKind)
 	}
@@ -144,6 +151,15 @@ func (h *host) run() error {
 		select {
 		case <-h.wakeCh:
 		case <-idle.C:
+			// A follow-up may have been accepted just as the timer fired:
+			// run it instead of exiting with it queued.
+			h.mu.Lock()
+			if h.queued != nil || h.stopReq {
+				h.mu.Unlock()
+				continue
+			}
+			h.exiting = true
+			h.mu.Unlock()
 			h.log.Info("idle exit")
 			return nil
 		}
@@ -312,6 +328,9 @@ func (h *host) handle(req ControlRequest) ControlResponse {
 	case OpSend:
 		if h.stopReq {
 			return fail("session is stopping")
+		}
+		if h.exiting {
+			return fail(ErrExiting)
 		}
 		if h.inFlight || h.queued != nil || !proto.AcceptsFollowUp(h.meta.State) {
 			return fail(fmt.Sprintf("session is %s; cannot accept a follow-up", h.meta.State))

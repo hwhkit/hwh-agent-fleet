@@ -59,7 +59,13 @@ const attention = (st) =>
   st === "awaiting_approval" || st === "awaiting_input" ? "waiting"
   : st === "failed" || st === "lost" ? "error"
   : st === "idle" || st === "stopped" ? "completed" : "running";
-const agentName = (k) => AGENT_LABEL[k] || k;
+// Agents are an open set (V0.8): a node reports a display name for agents
+// the console has no label for.
+const agentName = (k) => AGENT_LABEL[k] || reportedName(k) || k;
+const reportedName = (k) => {
+  for (const n of S.nodes.values()) for (const a of n.agents || []) if (a.kind === k && a.name) return a.name;
+  return "";
+};
 const nodeName = (id) => S.nodes.get(id)?.name || id?.slice(-6) || "?";
 const projectName = (id) => S.projects.get(id)?.name || "—";
 const isObserved = (s) => s.origin === "observed";
@@ -330,6 +336,21 @@ const machineAgents = (n) => (n?.agents || []).map((a) => agentName(a.kind) + (a
 const LOGIN_CMD = { claude_code: "claude auth login", codex: "codex login" };
 const loginCmd = (kind) => LOGIN_CMD[kind] || "登录命令";
 const loggedOut = (n, kind) => (n?.agents || []).some((a) => a.kind === kind && a.logged_in === false);
+
+// Agent capabilities (V0.8). caps is null for older daemons: nothing is
+// hidden then, matching the hub, which only refuses what an agent declared.
+const agentOn = (nodeId, kind) => (S.nodes.get(nodeId)?.agents || []).find((a) => a.kind === kind);
+const lacks = (a, cap) => Array.isArray(a?.caps) && !a.caps.includes(cap);
+// full_auto only: the agent cannot pause for approvals, so "gated" is refused.
+const autoOnly = (a) => a?.max_autonomy === "full_auto";
+// For several machines: only when every machine that has the agent says so.
+const autoOnlyAll = (kind, nodeIds) => {
+  const list = nodeIds.map((id) => agentOn(id, kind)).filter(Boolean);
+  return list.length > 0 && list.every(autoOnly);
+};
+const AUTO_ONLY_HINT = (kind) => `${agentName(kind)} 不支持中途审批，只能全自动运行`;
+const CAP_COLS = [["resume", "续接"], ["interrupt", "中断"], ["approvals", "审批"], ["plan", "计划"], ["usage", "用量"], ["observe", "本机观测"]];
+const DRIVER_LABEL = { native: "原生", acp: "ACP", cli: "命令行" };
 // Errors an agent prints when its login is missing or expired.
 const AUTH_ERROR = /failed to authenticate|oauth (session|token)|not logged in|please run \/?login|invalid api key|authentication_error|401 unauthorized/i;
 
@@ -1053,13 +1074,14 @@ async function loadStream() {
 }
 
 function caps(s) {
-  const st = s.state, managed = !isObserved(s);
+  const st = s.state, managed = !isObserved(s), a = agentOn(s.node_id, s.agent_kind);
   return {
     managed,
-    interrupt: managed && ["running", "awaiting_approval", "awaiting_input"].includes(st),
+    interrupt: managed && ["running", "awaiting_approval", "awaiting_input"].includes(st) && !lacks(a, "interrupt"),
     stop: managed && !["stopped", "stopping"].includes(st),
     resume: managed && st === "lost",
-    send: managed && ["idle", "awaiting_input", "failed"].includes(st),
+    send: managed && ["idle", "awaiting_input", "failed"].includes(st) && !lacks(a, "resume"),
+    noResume: managed && lacks(a, "resume"),
   };
 }
 
@@ -1313,9 +1335,10 @@ function renderDock() {
     return;
   }
   const blocked = S.emergency?.engaged;
-  const hint = blocked ? "急停已启用，暂停追加指令" : c.send ? "⌘/Ctrl + Enter 发送 · 节点离线时排队" : "当前状态不能追加指令";
+  const hint = blocked ? "急停已启用，暂停追加指令" : c.send ? "⌘/Ctrl + Enter 发送 · 节点离线时排队"
+    : c.noResume ? `${agentName(s.agent_kind)} 不能接着这个对话继续；点「新建」在同一位置开始新任务` : "当前状态不能追加指令";
   el.innerHTML = approvals + `<div class="composer">
-      <textarea id="followup" rows="2" placeholder="${c.send ? "继续这个任务…" : esc(STATE_LABEL[s.state] || "")}" ${c.send && !blocked ? "" : "disabled"}></textarea>
+      <textarea id="followup" rows="2" placeholder="${c.send ? "继续这个任务…" : c.noResume ? "不支持继续对话" : esc(STATE_LABEL[s.state] || "")}" ${c.send && !blocked ? "" : "disabled"}></textarea>
       <div class="row"><span class="hint">${hint}</span>
         <button class="primary send" data-action="send" title="发送" aria-label="发送" ${c.send && !blocked ? "" : "disabled"}>${icon("send")}</button></div>
     </div>`;
@@ -1439,7 +1462,8 @@ function openNewTask(multi = false) {
       <label class="field">智能体<select name="agent">${[...agents].map((a) =>
         `<option value="${a}" ${S.filter.agent === a ? "selected" : ""}>${esc(agentName(a))}</option>`).join("")}</select></label>
       <label class="field">自治档位<select name="autonomy"><option value="">继承（会话 › 目标组 › 项目 › 默认）</option>
-        <option value="full_auto">全自动直跑</option><option value="gated">关键节点暂停审批</option></select></label>
+        <option value="full_auto">全自动直跑</option><option value="gated">关键节点暂停审批</option></select>
+        <span class="muted" id="dispatch-autonomy-note"></span></label>
       <label class="field">目标组<select name="goal"><option value="">不归入目标组</option>${[...S.goals.values()].map((g) =>
         `<option value="${g.id}" ${S.filter.goal === g.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</select></label>
     </div>
@@ -1458,6 +1482,15 @@ function openNewTask(multi = false) {
   // then confirm. Any edit sends the form back to the preview step.
   let previewed = null;
   const form = $("#dispatch-form");
+  const lockForm = () => {
+    const f = new FormData(form);
+    const picked = [...f.getAll("node"), ...f.getAll("mgrp").flatMap((g) => S.mgroups.get(g)?.node_ids || [])];
+    const ids = picked.length ? picked : liveNodes.map((n) => n.id);
+    const locked = lockAutonomy(form.querySelector("select[name=autonomy]"), f.get("agent"), ids, "");
+    $("#dispatch-autonomy-note").textContent = locked ? AUTO_ONLY_HINT(f.get("agent")) : "";
+  };
+  lockForm();
+  form.addEventListener("change", lockForm);
   form.addEventListener("input", () => {
     previewed = null;
     $("#dispatch-preview").innerHTML = "";
@@ -1561,10 +1594,26 @@ function renderQuickChips() {
     : `<span class="muted">还没有可用的机器：先在右侧「纳管新机器」接入一台</span>`;
   const send = $("#quick-send");
   if (send) send.disabled = !n || !Q.agent || !Q.dir;
+  const locked = lockAutonomy($("#quick-form select[name=autonomy]"), Q.agent, n ? [n.id] : [], Q.autonomy);
   const hint = $("#quick-hint");
   if (hint && n) hint.textContent = loggedOut(n, Q.agent)
     ? `这台机器上的 ${agentName(Q.agent)} 未登录，任务会失败：先在这台机器上执行 ${loginCmd(Q.agent)}`
-    : n.presence === "online" ? "" : "这台机器离线，任务会排队，上线后开始";
+    : n.presence !== "online" ? "这台机器离线，任务会排队，上线后开始"
+    : locked ? AUTO_ONLY_HINT(Q.agent) + "，本次按全自动派发" : "";
+}
+
+// An agent that cannot pause for approvals runs full_auto only (V0.8): the
+// select is pinned to it instead of letting the hub refuse the dispatch.
+// restore is the operator's own choice, put back when the lock goes away.
+function lockAutonomy(sel, kind, nodeIds, restore) {
+  if (!sel) return false;
+  const lock = !!kind && autoOnlyAll(kind, nodeIds);
+  for (const o of sel.options) o.disabled = lock && o.value !== "full_auto";
+  if (lock) sel.value = "full_auto";
+  else if (sel.dataset.locked && restore !== undefined) sel.value = restore;
+  if (lock) sel.dataset.locked = "1"; else delete sel.dataset.locked;
+  sel.title = lock ? AUTO_ONLY_HINT(kind) : "";
+  return lock;
 }
 
 function quickComposer(placeholder) {
@@ -1727,7 +1776,7 @@ function openChip(kind, anchor) {
   } else if (kind === "agent") {
     const agents = S.nodes.get(Q.node)?.agents || [];
     html = agents.map((a) => opt("a:" + a.kind, a.kind === Q.agent, "<span></span>", agentName(a.kind),
-      [a.version, a.logged_in === false && "未登录"].filter(Boolean).join(" · "))).join("")
+      [a.version, a.logged_in === false && "未登录", autoOnly(a) && "仅全自动"].filter(Boolean).join(" · "))).join("")
       || `<div class="list-empty">这台机器上没有检测到智能体</div>`;
   }
   pop.innerHTML = html;
@@ -1769,9 +1818,10 @@ async function submitQuick() {
       Q.dir = "p:" + projectId;
     }
     const f = new FormData(form);
-    Q.autonomy = f.get("autonomy") || "";
+    const autonomy = f.get("autonomy") || "";
+    if (!form.querySelector("select[name=autonomy]")?.dataset.locked) Q.autonomy = autonomy;
     const r = await api("POST", "/v1/api/dispatches", {
-      instruction, autonomy: Q.autonomy || undefined, goal_group_id: f.get("goal") || undefined,
+      instruction, autonomy: autonomy || undefined, goal_group_id: f.get("goal") || undefined,
       ttl_sec: f.get("ttl") ? Number(f.get("ttl")) * 3600 : undefined,
       target: { agent_kind: Q.agent, project_id: projectId, node_ids: [n.id] },
     }, { "Idempotency-Key": uuid() });
@@ -1839,7 +1889,7 @@ async function stopDispatch(id) {
 
 // ---------------------------------------------------------------- admin sheet
 let adminTab = "nodes";
-const ADMIN_TABS = { nodes: "节点", mgroups: "机器组", goals: "目标组", projects: "项目", enroll: "纳管新机器" };
+const ADMIN_TABS = { nodes: "节点", agents: "智能体", mgroups: "机器组", goals: "目标组", projects: "项目", enroll: "纳管新机器" };
 
 function openAdmin(tab) {
   if (tab) adminTab = tab;
@@ -1857,8 +1907,31 @@ const nodeChips = (name) => {
     `<label class="chip"><input type="checkbox" name="${name}" value="${n.id}">${esc(n.name)}</label>`).join("")}</div>` : `<span class="muted">暂无节点</span>`;
 };
 
+// Capability matrix (V0.8): one row per agent per machine, as the node
+// reported it. "—" means the daemon is too old to report capabilities.
+function agentMatrix() {
+  const rows = [];
+  for (const n of [...S.nodes.values()].filter((x) => x.admin_state !== "revoked").sort((a, b) => a.name.localeCompare(b.name)))
+    for (const a of n.agents || []) rows.push([n, a]);
+  const mark = (a, cap) => !Array.isArray(a.caps) ? `<span class="muted">—</span>`
+    : a.caps.includes(cap) ? `<span class="cap-yes" aria-label="支持">✓</span>` : `<span class="cap-no" aria-label="不支持">✗</span>`;
+  return `<table class="cap-matrix"><tr><th>机器</th><th>智能体</th><th>驱动</th><th>版本</th><th>登录</th>${CAP_COLS.map(([, l]) => `<th>${l}</th>`).join("")}<th>自治上限</th></tr>
+    ${rows.map(([n, a]) => `<tr>
+      <td><span class="dot ${n.presence}"></span>${esc(n.name)}</td>
+      <td>${esc(agentName(a.kind))}${agentName(a.kind) !== a.kind ? ` <span class="muted mono">${esc(a.kind)}</span>` : ""}</td>
+      <td>${esc(DRIVER_LABEL[a.driver] || a.driver || "—")}</td>
+      <td class="mono">${esc(a.version || "")}</td>
+      <td>${a.logged_in === true ? "已登录" : a.logged_in === false ? `<span class="tag warn-tag" title="${esc(loginCmd(a.kind))}">未登录</span>` : `<span class="muted">未知</span>`}</td>
+      ${CAP_COLS.map(([c]) => `<td>${mark(a, c)}</td>`).join("")}
+      <td>${autoOnly(a) ? `<span title="${esc(AUTO_ONLY_HINT(a.kind))}">仅全自动</span>` : Array.isArray(a.caps) ? "可审批" : `<span class="muted">—</span>`}</td>
+    </tr>`).join("") || `<tr><td colspan="${6 + CAP_COLS.length}" class="muted">还没有机器上报智能体。</td></tr>`}</table>
+    <p class="muted" style="margin:0;font-size:12px">由各机器检测上报，约 10 分钟刷新一次，任务结束时也会刷新。不支持的操作在对话里不显示；仅全自动的智能体不能以「关键节点暂停审批」派发。</p>`;
+}
+
 function adminBody() {
   switch (adminTab) {
+    case "agents":
+      return agentMatrix();
     case "nodes":
       return `<table><tr><th>节点</th><th>系统</th><th>状态</th><th>智能体</th><th>版本</th><th></th></tr>
         ${[...S.nodes.values()].filter((n) => n.admin_state !== "revoked").map((n) => `<tr>

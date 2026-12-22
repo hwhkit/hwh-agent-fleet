@@ -77,6 +77,9 @@ func New(opts Options) (*Daemon, error) {
 		return nil, fmt.Errorf("policy.json: %w", err)
 	}
 	d.policy.ApplyExtraPaths()
+	for _, err := range adapters.RegisterSpecs(d.policy.Agents) {
+		d.log.Warn("policy.json: agent definition ignored", "err", err)
+	}
 	if d.id, err = LoadOrCreateIdentity(p); err != nil {
 		return nil, err
 	}
@@ -220,6 +223,7 @@ func (d *Daemon) detectInventory(ctx context.Context) *proto.InventoryBody {
 			continue
 		}
 		if inst, err := a.Detect(dctx); err == nil {
+			adapters.Describe(a, inst)
 			inv.Agents = append(inv.Agents, *inst)
 		}
 	}

@@ -31,6 +31,9 @@ type Capabilities struct {
 	Usage            bool         `json:"usage"`
 	Observe          bool         `json:"observe"`
 	Interactive      bool         `json:"interactive"` // can run in a PTY for terminal takeover
+	// FullAutoOnly marks agents with no gated mode at all (no approvals and
+	// no restricted sandbox): the hub refuses gated dispatches to them.
+	FullAutoOnly bool `json:"full_auto_only"`
 }
 
 // TurnSpec describes one turn to execute.
