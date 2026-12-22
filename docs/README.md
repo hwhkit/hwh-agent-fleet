@@ -200,7 +200,8 @@ git push origin release/v0.1 v0.1.1
 | `docs/v0.7-operator-ux-review` | 工作分支 | `released` | V0.7 | 基于 `v0.6.0`：多机多仓库操作者体验评审与迭代计划 |
 | `feat/ux1-fleet-overview` … `feat/ux5-focus` | 工作分支 | `released` | V0.7 | 5 轮迭代依次叠加；`v0.7.0-dev` → `v0.7.0-test` 打在 `feat/ux5-focus` |
 | `release/v0.7` | 版本分支 | `active` | V0.7 | 正式版 `v0.7.0`、补丁 `v0.7.1`（智能体登录状态）；当前最新版本 |
-| `docs/v0.8-agent-integration-design` | 工作分支 | `active` | V0.8 | 基于 `v0.7.1`：多智能体接入与远程环境管理设计（草案，待评审） |
+| `docs/v0.8-agent-integration-design` | 工作分支 | `active` | V0.8 | 基于 `v0.7.1`：多智能体接入与远程环境管理设计 |
+| `feat/v0.8-agent-registry` | 工作分支 | `active` | V0.8 | 基于设计分支：第 1 轮，智能体登记、能力上报与按能力拦截 |
 
 ---
 
@@ -210,7 +211,7 @@ git push origin release/v0.1 v0.1.1
 
 | 分类 | 主题 | 当前生效路径 | 状态 | 里程碑 | 说明 |
 |---|---|---|---|---|---|
-| **Design** | V0.8 多智能体接入与远程环境管理 | [designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md](designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md) | `draft` | V0.8 | 三档驱动（原生 / ACP / 命令行模板）、配置档、凭据下发、登录向导、远程终端、上下文交接、6 轮迭代 |
+| **Design** | V0.8 多智能体接入与远程环境管理 | [designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md](designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md) | `active` | V0.8 | 三档驱动（原生 / ACP / 命令行模板）、配置档、凭据下发、登录向导、远程终端、上下文交接、6 轮迭代 |
 | **Design** | 总体架构与 ADR | [designs/2026-12-13-m0-baseline-architecture/architecture.md](designs/2026-12-13-m0-baseline-architecture/architecture.md) | `active` | M0 | 组件边界、ADR D1–D10、核心流程、最小侵入、安全模型 |
 | **Design** | 五层数据模型 | [designs/2026-12-13-m0-baseline-architecture/data-model.md](designs/2026-12-13-m0-baseline-architecture/data-model.md) | `active` | M0 | ID 规范、五层实体关系、字段摘要、自治档位覆盖链 |
 | **Design** | 协议规范 v1 | [designs/2026-12-13-m0-baseline-architecture/protocol.md](designs/2026-12-13-m0-baseline-architecture/protocol.md) | `active` | M0 | 信封、Ed25519 握手、可靠流、GUI API、同步、纳管 |
@@ -232,7 +233,7 @@ git push origin release/v0.1 v0.1.1
 
 ### 2026-12-22
 - **设计（Designs）**
-  - [`designs/2026-12-22-v0.8-agent-integration-and-remote-env/`](designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md)：接入 pi、Gemini CLI、OpenCode、Aider 等更多智能体（原生 / ACP / 命令行模板三档驱动），以及在桌面端管理远端智能体环境（配置档、凭据、登录向导、远程终端、交接）。草案，待评审。
+  - [`designs/2026-12-22-v0.8-agent-integration-and-remote-env/`](designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md)：接入 pi、Gemini CLI、OpenCode、Aider 等更多智能体（原生 / ACP / 命令行模板三档驱动），以及在桌面端管理远端智能体环境（配置档、凭据、登录向导、远程终端、交接）。按推荐默认值开工，第 1 轮（`feat/v0.8-agent-registry`）已完成。
 
 ### 2026-12-13
 - **想法（Ideas）**

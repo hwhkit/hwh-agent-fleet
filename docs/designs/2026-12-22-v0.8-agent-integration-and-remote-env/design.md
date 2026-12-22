@@ -2,7 +2,7 @@
 title: V0.8 设计：多智能体接入与远程环境管理
 category: design
 date: 2026-12-22
-status: draft
+status: active
 milestone: V0.8
 ---
 
@@ -359,7 +359,7 @@ profile_assignments(profile_id, scope, scope_id)   -- scope: default | machine_g
 
 | 轮次 | 分支 | 内容 | 验收 |
 |---|---|---|---|
-| 1 | `feat/v0.8-agent-registry` | 驱动层与智能体定义、开放 `AgentKind`、`AgentInstall` 新字段、控制台按能力显隐、`MaxAutonomy` 拒绝 | 假智能体声明"不支持审批"时，派发"受控"被拒且原因清楚；能力矩阵显示正确 |
+| 1 ✅ | `feat/v0.8-agent-registry` | 驱动层与智能体定义、开放 `AgentKind`、`AgentInstall` 新字段、控制台按能力显隐、`MaxAutonomy` 拒绝 | 假智能体声明"不支持审批"时，派发"受控"被拒且原因清楚；能力矩阵显示正确 |
 | 2 | `feat/v0.8-acp-driver` | ACP 通用驱动（新建、续接、提示、更新、审批、取消），e2e 加一个假 ACP 智能体 | 假 ACP 智能体跑通审批往返与中断；用 Gemini CLI、OpenCode 实测一轮 |
 | 3 | `feat/v0.8-pi-and-cli` | pi 原生驱动（RPC 模式）、命令行模板驱动 | pi 全自动任务跑通并能续接（若支持）；Aider 模板任务跑通 |
 | 4 | `feat/v0.8-profiles` | 配置档模型、分配、`profile.get`、Claude / Codex / ACP 注入、控制台配置档页、项目 / 目标说明 | 一份配置档套用到机器组后，两台机器上的 Claude 用同一模型和 MCP；改版本后下一回合生效 |
@@ -378,6 +378,8 @@ profile_assignments(profile_id, scope, scope_id)   -- scope: default | machine_g
 - **配置档与用户配置混用**：不隔离时，两者合并后的行为可能出乎意料。控制台在对话里显示生效的配置档版本，便于排查。
 
 ## 十二、待拍板
+
+> 2026-12-22：按下列推荐值开工（第 1 轮起）。
 
 1. **首批接入的工具**：建议 pi、Gemini CLI、OpenCode、Aider（分别覆盖原生、ACP、命令行三档）。
 2. **默认策略**：建议配置档默认可用；凭据下发、远程终端、文件编辑默认关闭，逐台开启。
