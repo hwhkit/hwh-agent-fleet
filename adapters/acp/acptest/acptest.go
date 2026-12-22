@@ -42,6 +42,7 @@ func Serve(r io.Reader, w io.Writer) {
 type agent struct {
 	conn   *acp.Conn
 	mu     sync.Mutex
+	mcp    []string                 // MCP servers of the last session/new, reported by "whoami"
 	cancel map[string]chan struct{} // session -> closed on session/cancel
 }
 
@@ -66,6 +67,18 @@ func (a *agent) Request(ctx context.Context, method string, params json.RawMessa
 			AgentCapabilities: acp.AgentCapabilities{LoadSession: os.Getenv("ACPFAKE_NO_LOAD") != "1"},
 			AgentInfo:         &acp.Implementation{Name: "acp-fake", Version: "0.1.0"}}, nil
 	case acp.MethodSessionNew:
+		var req struct {
+			MCPServers []struct {
+				Name string `json:"name"`
+			} `json:"mcpServers"`
+		}
+		_ = json.Unmarshal(params, &req)
+		a.mu.Lock()
+		a.mcp = nil
+		for _, s := range req.MCPServers {
+			a.mcp = append(a.mcp, s.Name)
+		}
+		a.mu.Unlock()
 		return acp.NewSessionResponse{SessionID: "acpfake-" + uuid.NewString(), Modes: &acp.SessionModes{CurrentModeID: "default",
 			AvailableModes: []acp.SessionMode{{ID: "default", Name: "Default"}, {ID: "yolo", Name: "YOLO"}}}}, nil
 	case acp.MethodSessionLoad:
@@ -125,6 +138,11 @@ func (a *agent) prompt(ctx context.Context, req acp.PromptRequest) (any, error) 
 	if strings.Contains(p, "sneaky") {
 		a.update(sid, acp.SessionUpdate{SessionUpdate: acp.UpdateToolCall, ToolCallID: "t3", Title: "Edit main.go", Kind: "edit", Status: acp.ToolPending})
 		a.update(sid, acp.SessionUpdate{SessionUpdate: acp.UpdateToolCallUpdate, ToolCallID: "t3", Status: acp.ToolCompleted})
+	}
+	if strings.Contains(p, "whoami") {
+		a.mu.Lock()
+		p += " [mcp=" + strings.Join(a.mcp, ",") + " mark=" + os.Getenv("FLEET_PROFILE_MARK") + "]"
+		a.mu.Unlock()
 	}
 	if strings.Contains(p, "env") {
 		p = "mark=" + os.Getenv("ACPFAKE_MARK")

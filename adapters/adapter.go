@@ -53,6 +53,11 @@ type TurnSpec struct {
 	// dir (V0.8). Adapters may keep small per-session state there, e.g. the
 	// context a one-shot CLI agent gets on follow-ups. Never the project.
 	StateDir string
+	// Profile is the agent profile for this turn (V0.8 design §5.2), nil
+	// when none applies. Its env is already in Env; adapters apply the
+	// rest (model, instructions, MCP servers, ...) as launch arguments and
+	// never modify the user's own agent configuration.
+	Profile *proto.EffectiveProfile
 }
 
 // TurnResult is returned when a turn ends.

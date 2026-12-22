@@ -22,7 +22,7 @@ func Catalog() []adapters.AgentSpec {
 	aider := []string{"--yes-always", "--no-pretty", "--no-stream", "--no-check-update", "--no-show-model-warnings",
 		"--no-show-release-notes", "--no-auto-commits", "--no-gitignore", "--no-analytics",
 		"--input-history-file", "{state_dir}/aider.input.history", "--chat-history-file", "{state_dir}/aider.chat.history.md",
-		"--message-file", "{prompt_file}"}
+		"--model", "{model}", "--message-file", "{prompt_file}"}
 	return []adapters.AgentSpec{
 		{Kind: "aider", Name: "Aider", Driver: proto.DriverCLI, Command: "aider", Version: []string{"--version"},
 			MaxAutonomy: proto.AutonomyFullAuto,

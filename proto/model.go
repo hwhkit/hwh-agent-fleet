@@ -163,6 +163,8 @@ type GoalGroup struct {
 	DefaultAutonomy Autonomy  `json:"default_autonomy,omitempty"`
 	Archived        bool      `json:"archived"`
 	CreatedAt       time.Time `json:"created_at"`
+	// Instructions reach every agent working on the goal (V0.8 §7.1).
+	Instructions string `json:"instructions,omitempty"`
 }
 
 type Project struct {
@@ -172,6 +174,8 @@ type Project struct {
 	DefaultBranch   string            `json:"default_branch,omitempty"`
 	DefaultAutonomy Autonomy          `json:"default_autonomy,omitempty"`
 	Locations       []ProjectLocation `json:"locations,omitempty"`
+	// Instructions reach every agent working on the project (V0.8 §7.1).
+	Instructions string `json:"instructions,omitempty"`
 }
 
 type ProjectLocation struct {
@@ -220,6 +224,9 @@ type Session struct {
 	// Archived sessions are hidden from the console's lists (V0.7); new
 	// activity on the session clears it.
 	Archived bool `json:"archived,omitempty"`
+	// Profile names the agent profile of the latest turn (V0.8), e.g.
+	// "构建机 v3 + 项目说明".
+	Profile string `json:"profile,omitempty"`
 }
 
 // Attention is derived, never stored.
@@ -256,6 +263,7 @@ type Dispatch struct {
 	GoalGroupID string         `json:"goal_group_id,omitempty"`
 	CreatedBy   string         `json:"created_by"`
 	CreatedAt   time.Time      `json:"created_at"`
+	ProfileID   string         `json:"profile_id,omitempty"` // V0.8: dispatch-level profile
 }
 
 type Approval struct {

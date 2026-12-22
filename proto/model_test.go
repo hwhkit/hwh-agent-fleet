@@ -37,3 +37,29 @@ func TestAgentInstallLacks(t *testing.T) {
 		t.Fatal("Lacks")
 	}
 }
+
+func TestMergeProfiles(t *testing.T) {
+	if MergeProfiles(nil) != nil {
+		t.Fatal("no layers, no profile")
+	}
+	ep := MergeProfiles([]ProfileLayer{
+		{Source: "默认 v1", Body: ProfileBody{Model: "m1", Instructions: "base", Env: map[string]string{"A": "1", "B": "1"},
+			MCPServers: map[string]MCPServer{"x": {Command: "x1"}}, Plugins: []string{"/p"}}},
+		{Source: "构建机 v2", Body: ProfileBody{Model: "m2", Env: map[string]string{"B": "2"}, MCPServers: map[string]MCPServer{"y": {Command: "y"}},
+			Plugins: []string{"/p", "/q"}, IsolateUserConfig: true}},
+		{Source: "项目说明", Body: ProfileBody{Instructions: "project"}},
+	})
+	b := ep.Body
+	if b.Model != "m2" || b.Instructions != "base\n\nproject" || b.Env["A"] != "1" || b.Env["B"] != "2" ||
+		len(b.MCPServers) != 2 || len(b.Plugins) != 2 || !b.IsolateUserConfig || ep.Label() != "默认 v1 + 构建机 v2 + 项目说明" || len(ep.SHA256) != 64 {
+		t.Fatalf("%+v", ep)
+	}
+	again := MergeProfiles([]ProfileLayer{{Source: "x", Body: b}})
+	if again.SHA256 != ep.SHA256 {
+		t.Fatal("the content hash must not depend on the sources or map order")
+	}
+	if (ProfileBody{Env: map[string]string{"BAD-NAME": "x"}}).Validate() == nil ||
+		(ProfileBody{MCPServers: map[string]MCPServer{"m": {}}}).Validate() == nil {
+		t.Fatal("validation")
+	}
+}

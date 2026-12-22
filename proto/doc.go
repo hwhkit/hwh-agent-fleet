@@ -33,6 +33,9 @@ const (
 	CapGitSummary      Capability = "evt.git_summary"
 	// CapObserveTranscript: session.discovered may carry messages (V0.5).
 	CapObserveTranscript Capability = "evt.session_transcript"
+	// CapProfile: session.start / session.send may carry an effective agent
+	// profile (V0.8); the hub only sends one to nodes that declare it.
+	CapProfile Capability = "cmd.profile"
 )
 
 // Defaults shared by hub and daemon.

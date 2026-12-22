@@ -94,6 +94,34 @@ func TestTurnArgs(t *testing.T) {
 	}
 }
 
+// V0.8: the profile becomes launch arguments; the bridge and the profile's
+// MCP servers share one --mcp-config.
+func TestTurnArgsProfile(t *testing.T) {
+	prof := &proto.EffectiveProfile{Body: proto.ProfileBody{Model: "claude-opus-5-5", Instructions: "Use Conventional Commits.",
+		MCPServers: map[string]proto.MCPServer{"issues": {Command: "issues-mcp", Args: []string{"--ro"}}},
+		Plugins:    []string{"/opt/plugins/a"}, IsolateUserConfig: true}}
+	args := TurnArgs(adapters.TurnSpec{Autonomy: proto.AutonomyGated, Profile: prof}, "u1", true, `{"mcpServers":{"fleet":{}}}`)
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"--model claude-opus-5-5", "--append-system-prompt Use Conventional Commits.",
+		`--mcp-config {"mcpServers":{"fleet":{}}} {"mcpServers":{"issues":{"type":"stdio","command":"issues-mcp","args":["--ro"]}}}`,
+		"--plugin-dir /opt/plugins/a", "--setting-sources project,local --strict-mcp-config"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in %s", want, joined)
+		}
+	}
+	if strings.Count(joined, "--mcp-config") != 1 {
+		t.Errorf("one --mcp-config expected: %s", joined)
+	}
+	// The node's own agent_options.model wins over the profile.
+	local := TurnArgs(adapters.TurnSpec{Autonomy: proto.AutonomyFullAuto, Profile: prof, Options: map[string]string{"model": "haiku"}}, "u1", true, "")
+	if !strings.Contains(strings.Join(local, " "), "--model haiku") || strings.Contains(strings.Join(local, " "), "claude-opus-5-5") {
+		t.Errorf("local model: %v", local)
+	}
+	if plain := TurnArgs(adapters.TurnSpec{Autonomy: proto.AutonomyFullAuto}, "u1", true, ""); contains(plain, "--model") || contains(plain, "--mcp-config") {
+		t.Errorf("no profile, no extra args: %v", plain)
+	}
+}
+
 func contains(xs []string, s string) bool {
 	for _, x := range xs {
 		if x == s {

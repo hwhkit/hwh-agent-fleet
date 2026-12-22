@@ -390,13 +390,13 @@ func (s *SQLite) ListMachineGroups(ctx context.Context) ([]proto.MachineGroup, e
 
 func (s *SQLite) CreateGoalGroup(ctx context.Context, req proto.CreateGoalGroupRequest) (proto.GoalGroup, error) {
 	g := proto.GoalGroup{ID: proto.NewID(proto.PrefixGoalGroup), Name: req.Name, Description: req.Description,
-		DefaultAutonomy: req.DefaultAutonomy, CreatedAt: time.Now().UTC()}
+		DefaultAutonomy: req.DefaultAutonomy, Instructions: req.Instructions, CreatedAt: time.Now().UTC()}
 	if req.Name == "" {
 		return g, badRequest("name is required")
 	}
 	err := s.tx(ctx, func(t *txn) error {
-		if _, err := t.exec(`INSERT INTO goal_groups(id, name, description, default_autonomy, created_at) VALUES (?,?,?,?,?)`,
-			g.ID, g.Name, g.Description, g.DefaultAutonomy, g.CreatedAt.Format(time.RFC3339Nano)); err != nil {
+		if _, err := t.exec(`INSERT INTO goal_groups(id, name, description, default_autonomy, created_at, instructions) VALUES (?,?,?,?,?,?)`,
+			g.ID, g.Name, g.Description, g.DefaultAutonomy, g.CreatedAt.Format(time.RFC3339Nano), g.Instructions); err != nil {
 			return err
 		}
 		return t.change(proto.EntityGoalGroup, g.ID, proto.OpUpsert, g)
@@ -425,8 +425,11 @@ func (s *SQLite) UpdateGoalGroup(ctx context.Context, id string, req proto.Updat
 		if req.Archived != nil {
 			g.Archived = *req.Archived
 		}
-		if _, err := t.exec(`UPDATE goal_groups SET name = ?, description = ?, default_autonomy = ?, archived = ? WHERE id = ?`,
-			g.Name, g.Description, g.DefaultAutonomy, g.Archived, id); err != nil {
+		if req.Instructions != nil {
+			g.Instructions = strings.TrimSpace(*req.Instructions)
+		}
+		if _, err := t.exec(`UPDATE goal_groups SET name = ?, description = ?, default_autonomy = ?, archived = ?, instructions = ? WHERE id = ?`,
+			g.Name, g.Description, g.DefaultAutonomy, g.Archived, g.Instructions, id); err != nil {
 			return err
 		}
 		return t.change(proto.EntityGoalGroup, id, proto.OpUpsert, g)
@@ -435,7 +438,7 @@ func (s *SQLite) UpdateGoalGroup(ctx context.Context, id string, req proto.Updat
 }
 
 func (s *SQLite) ListGoalGroups(ctx context.Context) ([]proto.GoalGroup, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, description, default_autonomy, archived, created_at FROM goal_groups ORDER BY created_at`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, description, default_autonomy, archived, created_at, instructions FROM goal_groups ORDER BY created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +447,7 @@ func (s *SQLite) ListGoalGroups(ctx context.Context) ([]proto.GoalGroup, error) 
 	for rows.Next() {
 		var g proto.GoalGroup
 		var created string
-		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.DefaultAutonomy, &g.Archived, &created); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.Description, &g.DefaultAutonomy, &g.Archived, &created, &g.Instructions); err != nil {
 			return nil, err
 		}
 		g.CreatedAt = parseTime(created)
@@ -456,8 +459,8 @@ func (s *SQLite) ListGoalGroups(ctx context.Context) ([]proto.GoalGroup, error) 
 func (t *txn) goalGroup(id string) (proto.GoalGroup, error) {
 	var g proto.GoalGroup
 	var created string
-	err := t.row(`SELECT id, name, description, default_autonomy, archived, created_at FROM goal_groups WHERE id = ?`, id).
-		Scan(&g.ID, &g.Name, &g.Description, &g.DefaultAutonomy, &g.Archived, &created)
+	err := t.row(`SELECT id, name, description, default_autonomy, archived, created_at, instructions FROM goal_groups WHERE id = ?`, id).
+		Scan(&g.ID, &g.Name, &g.Description, &g.DefaultAutonomy, &g.Archived, &created, &g.Instructions)
 	if isNoRows(err) {
 		return g, notFound("goal group", id)
 	}
@@ -471,8 +474,8 @@ func (t *txn) goalGroup(id string) (proto.GoalGroup, error) {
 func (t *txn) project(id string) (proto.Project, error) {
 	var p proto.Project
 	var remote sql.NullString
-	err := t.row(`SELECT id, name, vcs_remote, default_branch, default_autonomy FROM projects WHERE id = ?`, id).
-		Scan(&p.ID, &p.Name, &remote, &p.DefaultBranch, &p.DefaultAutonomy)
+	err := t.row(`SELECT id, name, vcs_remote, default_branch, default_autonomy, instructions FROM projects WHERE id = ?`, id).
+		Scan(&p.ID, &p.Name, &remote, &p.DefaultBranch, &p.DefaultAutonomy, &p.Instructions)
 	if isNoRows(err) {
 		return p, notFound("project", id)
 	} else if err != nil {
@@ -574,6 +577,11 @@ func (s *SQLite) UpdateProject(ctx context.Context, id string, req proto.UpdateP
 		if req.VCSRemote != nil {
 			if _, err := t.exec(`UPDATE projects SET vcs_remote = ? WHERE id = ?`, nullStr(strings.TrimSpace(*req.VCSRemote)), id); err != nil {
 				return conflict("another project already has this vcs_remote")
+			}
+		}
+		if req.Instructions != nil {
+			if _, err := t.exec(`UPDATE projects SET instructions = ? WHERE id = ?`, strings.TrimSpace(*req.Instructions), id); err != nil {
+				return err
 			}
 		}
 		var err error

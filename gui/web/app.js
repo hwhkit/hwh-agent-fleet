@@ -13,7 +13,7 @@ const S = {
   token: localStorage.getItem("fleet.token") || "",
   user: localStorage.getItem("fleet.user") || "",
   nodes: new Map(), mgroups: new Map(), goals: new Map(), projects: new Map(),
-  sessions: new Map(), approvals: new Map(),
+  sessions: new Map(), approvals: new Map(), profiles: new Map(),
   cursor: 0, hubId: "", ws: null, wsRetry: 0,
   filter: { status: "all", origin: "", node: "", agent: "", project: "", goal: "", mgrp: "", q: "" },
   view: "empty", // empty | session | new
@@ -110,7 +110,7 @@ async function api(method, path, body, headers = {}) {
 // cursor. A reload renders from the cache at once and then fetches only what
 // changed since. The cache belongs to one user on one hub (hub_id) and is
 // wiped on logout or when either differs: conversations can be sensitive.
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2; // V0.8: agent profiles
 const CONV_KEEP = 200; // conversations kept, most recently opened first
 let dbp = null;
 function idb() {
@@ -148,6 +148,7 @@ function saveSoon() {
     v: CACHE_VERSION, owner: S.user, hubId: S.hubId, cursor: S.cursor, emergency: S.emergency, savedAt: Date.now(),
     nodes: [...S.nodes.values()], mgroups: [...S.mgroups.values()], goals: [...S.goals.values()],
     projects: [...S.projects.values()], sessions: [...S.sessions.values()], approvals: [...S.approvals.values()],
+    profiles: [...S.profiles.values()],
   }), 800);
 }
 
@@ -157,6 +158,7 @@ async function restoreCache() {
   if (!c || c.v !== CACHE_VERSION || c.owner !== S.user || !c.hubId) return false;
   upsert(S.nodes, c.nodes); upsert(S.mgroups, c.mgroups); upsert(S.goals, c.goals);
   upsert(S.projects, c.projects); upsert(S.sessions, c.sessions); upsert(S.approvals, c.approvals);
+  upsert(S.profiles, c.profiles);
   S.emergency = c.emergency;
   S.cursor = c.cursor;
   S.hubId = c.hubId;
@@ -181,6 +183,7 @@ async function loadSnapshot() {
   if (S.hubId && snap.hub_id !== S.hubId) await cacheClear(); // another or a reset hub
   upsert(S.nodes, snap.nodes); upsert(S.mgroups, snap.machine_groups); upsert(S.goals, snap.goal_groups);
   upsert(S.projects, snap.projects); upsert(S.sessions, snap.sessions); upsert(S.approvals, snap.approvals);
+  upsert(S.profiles, snap.profiles);
   S.emergency = snap.emergency;
   S.cursor = snap.hub_seq;
   S.hubId = snap.hub_id;
@@ -205,7 +208,7 @@ async function catchUp() {
   render();
 }
 
-const ENTITY_MAP = { node: "nodes", machine_group: "mgroups", goal_group: "goals", project: "projects", session: "sessions" };
+const ENTITY_MAP = { node: "nodes", machine_group: "mgroups", goal_group: "goals", project: "projects", session: "sessions", profile: "profiles" };
 
 function applyChanges(resp, quiet = false) {
   let touchedSelected = false;
@@ -668,6 +671,10 @@ function renderProject() {
         <h1 id="proj-title"></h1><p class="sub" id="proj-sub"></p></div>
         <button data-proj-rename>重命名</button></header>
       <div id="proj-dups"></div>
+      <details class="psec instr-sec" ${p.instructions ? "open" : ""}><summary><h3>给智能体的说明</h3></summary>
+        <p class="muted">派到这个项目的每个任务都会带上，排在配置档的说明之后。仓库里的 AGENTS.md / CLAUDE.md 仍由智能体自己读取。</p>
+        <textarea id="proj-instr" rows="3" placeholder="例如：测试在 ./e2e，提交前运行 go test ./...">${esc(p.instructions || "")}</textarea>
+        <div class="row"><button data-proj-instr>保存说明</button></div></details>
       <section class="psec"><h3>在全部检出位置派发</h3>
         <form id="fanout-form" class="composer fanout">
           <textarea name="instruction" rows="2" placeholder="例如：把依赖升级到最新补丁版本并跑测试（每台机器各开一个会话）"></textarea>
@@ -815,6 +822,7 @@ function renderGoals() {
 
 function openGoal(id) {
   S.view = "goal";
+  if (S.goalId !== id) S.goalInstrDraft = null;
   S.goalId = id;
   S.selected = null;
   render();
@@ -841,12 +849,29 @@ function renderGoal() {
       <h1>${esc(g.name)}${g.archived ? ` <span class="tag">已归档</span>` : ""}</h1><p class="sub">${esc(g.description || "")}</p></div>
       <button data-goal-edit>编辑</button><button data-goal-archive>${g.archived ? "取消归档" : "归档"}</button>
       ${g.archived ? "" : `<button class="primary" data-goal-task>${icon("plus")}在这个目标下新建任务</button>`}</header>
+    <details class="psec instr-sec" ${g.instructions || S.goalInstrDraft != null ? "open" : ""}><summary><h3>给智能体的说明</h3></summary>
+      <p class="muted">这个目标下的每个任务都会带上，排在项目说明之后。</p>
+      <textarea id="goal-instr" rows="3" placeholder="例如：这一轮只修稳定性问题，不做重构">${esc(S.goalInstrDraft ?? g.instructions ?? "")}</textarea>
+      <div class="row"><button data-goal-instr>保存说明</button></div></details>
     <div class="goal-summary">${progressBar(st)}<div class="gs-nums">
       <span><b>${st.total ? Math.round((st.done / st.total) * 100) : 0}%</b> 完成</span><span><b>${st.done}</b>/${st.total} 个任务</span>
       <span><b>${st.running}</b> 进行中</span><span class="${st.needs ? "warn" : ""}"><b>${st.needs}</b> 需要处理</span><span><b>${st.failed}</b> 失败</span>
       <span><b>${Object.keys(byMachine).length}</b> 台机器</span></div></div>
     ${sections.map(([label, list]) => `<section class="psec"><h3>${label}</h3><div class="plist">${list.map(row).join("")}</div></section>`).join("")
       || `<div class="empty-state"><h2>还没有任务</h2><p class="muted">在这个目标下新建任务，或在对话右侧把已有对话归入这个目标。</p></div>`}</div>`;
+}
+
+// saveInstructions stores the project's or goal's instructions (V0.8 §7.1).
+async function saveInstructions(kind) {
+  const isProject = kind === "project";
+  const el = $(isProject ? "#proj-instr" : "#goal-instr");
+  const id = isProject ? S.projectId : S.goalId;
+  if (!el || !id) return;
+  try {
+    await api("PATCH", isProject ? `/v1/api/projects/${id}` : `/v1/api/goal-groups/${id}`, { instructions: el.value.trim() });
+    if (!isProject) S.goalInstrDraft = null;
+    toast("已保存，下一个回合起生效");
+  } catch (e) { toast("保存失败：" + e.message); }
 }
 
 async function goalAction(kind) {
@@ -1405,6 +1430,7 @@ function renderRail() {
       ["状态", STATE_LABEL[s.state] || s.state],
       ["节点", `${nodeName(s.node_id)} · ${node?.presence === "online" ? "在线" : "离线"}`],
       ["智能体", `${agentName(s.agent_kind)}${isObserved(s) ? "" : s.autonomy === "full_auto" ? " · 全自动" : " · 关键节点审批"}`],
+      s.profile && ["配置档", s.profile],
       ["项目", projectName(s.project_id)],
       ["目录", s.workdir, true],
 
@@ -1858,7 +1884,7 @@ function renderPreview(p) {
   const auto = p.autonomy === "full_auto" ? "全自动直跑" : "关键节点暂停审批";
   $("#dispatch-preview").innerHTML = `<div class="preview">
     <div><b>将创建 ${p.targets.length} 个会话</b> <span class="muted">· ${online} 台在线立即执行 · ${p.targets.length - online} 台离线排队 · ${auto}</span></div>
-    <ul>${p.targets.map((t) => `<li>${esc(t.node_name)} <span class="muted">${t.presence === "online" ? "在线" : "离线排队"} · <span class="mono">${esc(t.workdir)}</span></span></li>`).join("")}</ul>
+    <ul>${p.targets.map((t) => `<li>${esc(t.node_name)} <span class="muted">${t.presence === "online" ? "在线" : "离线排队"} · <span class="mono">${esc(t.workdir)}</span>${t.profile ? ` · 配置档 ${esc(t.profile)}` : ""}</span>${t.profile_note ? `<div class="error">${esc(t.profile_note)}</div>` : ""}</li>`).join("")}</ul>
     ${p.truncated ? `<div class="muted">另有 ${p.truncated} 台机器超出 max_nodes，不会派发</div>` : ""}
     ${p.skipped?.length ? `<div class="muted">跳过：${p.skipped.map((s) => `${esc(nodeName(s.node_id))}（${esc(s.reason)}）`).join("、")}</div>` : ""}
   </div>`;
@@ -1897,7 +1923,7 @@ async function stopDispatch(id) {
 
 // ---------------------------------------------------------------- admin sheet
 let adminTab = "nodes";
-const ADMIN_TABS = { nodes: "节点", agents: "智能体", mgroups: "机器组", goals: "目标组", projects: "项目", enroll: "纳管新机器" };
+const ADMIN_TABS = { nodes: "节点", agents: "智能体", profiles: "配置档", mgroups: "机器组", goals: "目标组", projects: "项目", enroll: "纳管新机器" };
 
 function openAdmin(tab) {
   if (tab) adminTab = tab;
@@ -1936,10 +1962,114 @@ function agentMatrix() {
     <p class="muted" style="margin:0;font-size:12px">由各机器检测上报，约 10 分钟刷新一次，任务结束时也会刷新。不支持的操作在对话里不显示；仅全自动的智能体不能以「关键节点暂停审批」派发。</p>`;
 }
 
+// ---------------------------------------------------------------- profiles
+// Agent profiles (V0.8 design §5.2): edit once, apply by default, machine
+// group, project or goal. The hub merges the layers for each turn; drivers
+// turn them into launch arguments and never touch the machine's own
+// agent configuration. A saved edit is a new version, used from the next turn.
+let profileEdit = null; // profile id being edited, "new", or null
+
+const SCOPE_LABEL = { default: "全部会话", machine_group: "机器组", project: "项目", goal_group: "目标" };
+const scopeName = (a) => a.scope === "default" ? "全部会话"
+  : `${SCOPE_LABEL[a.scope]}：${{ machine_group: S.mgroups, project: S.projects, goal_group: S.goals }[a.scope]?.get(a.scope_id)?.name || a.scope_id}`;
+
+function profileList() {
+  const list = [...S.profiles.values()].sort((a, b) => (a.archived - b.archived) || a.name.localeCompare(b.name));
+  return `<table><tr><th>配置档</th><th>智能体</th><th>版本</th><th>套用到</th><th></th></tr>${list.map((p) => `<tr class="${p.archived ? "muted" : ""}">
+      <td>${esc(p.name)}${p.archived ? ` <span class="tag">已停用</span>` : ""}<div class="muted">${esc(profileSummary(p.body))}</div></td>
+      <td>${p.agent_kind ? esc(agentName(p.agent_kind)) : "全部"}</td><td class="mono">v${p.version}</td>
+      <td>${(p.assignments || []).map((a) => esc(scopeName(a))).join("<br>") || `<span class="muted">未套用</span>`}</td>
+      <td style="white-space:nowrap"><button class="quiet" data-profile-edit="${p.id}">编辑</button>
+        <button class="quiet" data-profile-archive="${p.id}">${p.archived ? "启用" : "停用"}</button></td></tr>`).join("")
+    || `<tr><td colspan="5" class="muted">还没有配置档。配置档把模型、统一说明、MCP 服务器和环境变量集中在这里维护，套用到机器组、项目或目标后，下一个回合起生效。</td></tr>`}</table>
+    ${profileEdit ? profileForm(profileEdit === "new" ? null : S.profiles.get(profileEdit))
+      : `<div class="row"><button class="primary" data-profile-edit="new">${icon("plus")}新建配置档</button></div>`}
+    <p class="muted" style="margin:0;font-size:12px">生效顺序：全部会话 › 机器组 › 项目 › 目标，后面的覆盖前面的；说明按顺序拼接，项目和目标自己的说明也会加上。凭据不放在配置档里。</p>`;
+}
+
+function profileSummary(b) {
+  const parts = [];
+  if (b.model) parts.push("模型 " + b.model);
+  if (b.instructions) parts.push("说明 " + b.instructions.split("\n")[0].slice(0, 40));
+  const mcp = Object.keys(b.mcp_servers || {});
+  if (mcp.length) parts.push("MCP " + mcp.join("、"));
+  const env = Object.keys(b.env || {});
+  if (env.length) parts.push("环境变量 " + env.join("、"));
+  if (b.isolate_user_config) parts.push("隔离本机配置");
+  return parts.join(" · ") || "（空）";
+}
+
+function profileForm(p) {
+  const b = p?.body || {};
+  const has = (scope, id) => (p?.assignments || []).some((a) => a.scope === scope && (a.scope_id || "") === (id || ""));
+  const chipsOf = (scope, items) => items.length ? `<div class="chips">${items.map((x) =>
+    `<label class="chip"><input type="checkbox" name="as_${scope}" value="${esc(x.id)}" ${has(scope, x.id) ? "checked" : ""}>${esc(x.name)}</label>`).join("")}</div>` : `<span class="muted">暂无</span>`;
+  const kinds = new Set([...agentKinds(), ...(p?.agent_kind ? [p.agent_kind] : [])]);
+  return `<form data-form="profile" data-id="${p ? esc(p.id) : ""}"><h4>${p ? `编辑「${esc(p.name)}」（保存后为 v${p.version + 1}，下一个回合起生效）` : "新建配置档"}</h4>
+    <div class="opts"><label class="field">名称<input name="name" required value="${esc(p?.name || "")}"></label>
+      <label class="field">适用的智能体<select name="agent_kind"><option value="">全部智能体</option>${[...kinds].sort().map((k) =>
+        `<option value="${esc(k)}" ${p?.agent_kind === k ? "selected" : ""}>${esc(agentName(k))}</option>`).join("")}</select></label>
+      <label class="field">模型（留空用智能体自己的默认）<input name="model" value="${esc(b.model || "")}" placeholder="例如 claude-opus-5-5" spellcheck="false"></label></div>
+    <label class="field">统一说明（追加到系统提示；不支持的智能体放在首条指令前）<textarea name="instructions" rows="3" placeholder="例如：所有提交使用 Conventional Commits；改动前先跑测试">${esc(b.instructions || "")}</textarea></label>
+    <div class="opts"><label class="field">环境变量（每行 KEY=VALUE；节点的 env_deny 仍然生效）<textarea name="env" rows="3" spellcheck="false" placeholder="HTTP_PROXY=http://proxy:3128">${esc(Object.entries(b.env || {}).map(([k, v]) => `${k}=${v}`).join("\n"))}</textarea></label>
+      <label class="field">MCP 服务器（JSON）<textarea name="mcp" rows="3" spellcheck="false" placeholder='{"issues": {"command": "issues-mcp", "args": []}}'>${esc(Object.keys(b.mcp_servers || {}).length ? JSON.stringify(b.mcp_servers, null, 1) : "")}</textarea></label></div>
+    <label class="field">插件目录（每行一个，机器上的路径；Claude Code）<textarea name="plugins" rows="2" spellcheck="false">${esc((b.plugins || []).join("\n"))}</textarea></label>
+    <label class="toggle"><input type="checkbox" name="isolate" ${b.isolate_user_config ? "checked" : ""}>忽略机器上用户自己的全局配置，只用配置档（适合专用构建机，让每台机器行为一致）</label>
+    <h4>套用到</h4>
+    <label class="toggle"><input type="checkbox" name="as_default" ${has("default", "") ? "checked" : ""}>全部会话（默认）</label>
+    <label class="field">机器组${chipsOf("machine_group", [...S.mgroups.values()])}</label>
+    <label class="field">项目${chipsOf("project", [...S.projects.values()])}</label>
+    <label class="field">目标${chipsOf("goal_group", [...S.goals.values()].filter((g) => !g.archived || has("goal_group", g.id)))}</label>
+    <div class="row"><button type="button" class="quiet" data-profile-edit="">取消</button><button class="primary">${p ? "保存为新版本" : "创建"}</button></div></form>`;
+}
+
+// profileBody reads the form; throws with a readable message.
+function profileBody(f) {
+  const env = {};
+  for (const line of String(f.get("env") || "").split("\n")) {
+    const s = line.trim();
+    if (!s) continue;
+    const i = s.indexOf("=");
+    if (i <= 0) throw new Error(`环境变量这一行看不懂：${s}（应为 KEY=VALUE）`);
+    env[s.slice(0, i).trim()] = s.slice(i + 1);
+  }
+  let mcp = {};
+  const raw = String(f.get("mcp") || "").trim();
+  if (raw) {
+    try { mcp = JSON.parse(raw); } catch { throw new Error("MCP 服务器不是有效的 JSON"); }
+    if (typeof mcp !== "object" || Array.isArray(mcp)) throw new Error('MCP 服务器应为 {"名称": {"command": ...}}');
+  }
+  return {
+    model: String(f.get("model") || "").trim() || undefined,
+    instructions: String(f.get("instructions") || "").trim() || undefined,
+    env: Object.keys(env).length ? env : undefined,
+    mcp_servers: Object.keys(mcp).length ? mcp : undefined,
+    plugins: String(f.get("plugins") || "").split("\n").map((x) => x.trim()).filter(Boolean),
+    isolate_user_config: !!f.get("isolate") || undefined,
+  };
+}
+
+function profileAssignments(f) {
+  const out = f.get("as_default") ? [{ scope: "default" }] : [];
+  for (const scope of ["machine_group", "project", "goal_group"]) for (const id of f.getAll("as_" + scope)) out.push({ scope, scope_id: id });
+  return out;
+}
+
+async function toggleProfile(id) {
+  const p = S.profiles.get(id);
+  if (!p) return;
+  try {
+    await api("PATCH", `/v1/api/profiles/${id}`, { archived: !p.archived });
+    setTimeout(() => openAdmin(), 150);
+  } catch (e) { toast("操作失败：" + e.message); }
+}
+
 function adminBody() {
   switch (adminTab) {
     case "agents":
       return agentMatrix();
+    case "profiles":
+      return profileList();
     case "nodes":
       return `<table><tr><th>节点</th><th>系统</th><th>状态</th><th>智能体</th><th>版本</th><th></th></tr>
         ${[...S.nodes.values()].filter((n) => n.admin_state !== "revoked").map((n) => `<tr>
@@ -2003,6 +2133,13 @@ async function submitAdminForm(form) {
   const f = new FormData(form);
   try {
     switch (form.dataset.form) {
+      case "profile": {
+        const body = { name: String(f.get("name")).trim(), agent_kind: f.get("agent_kind") || "", body: profileBody(f), assignments: profileAssignments(f) };
+        if (form.dataset.id) await api("PATCH", `/v1/api/profiles/${form.dataset.id}`, body);
+        else await api("POST", "/v1/api/profiles", body, { "Idempotency-Key": uuid() });
+        profileEdit = null;
+        break;
+      }
       case "mgroup":
         await api("POST", "/v1/api/machine-groups", { name: f.get("name"), description: f.get("description"), node_ids: f.getAll("nodes") });
         break;
@@ -2046,8 +2183,12 @@ document.addEventListener("click", (ev) => {
   if (!ev.target.closest("#machine-pop, #machine-btn")) closeMachinePicker();
   if (!ev.target.closest("#chip-pop, [data-chip]")) $("#chip-pop")?.classList.add("hidden");
   if (!ev.target.closest("#mention-pop, #quick-form textarea")) $("#mention-pop")?.classList.add("hidden");
-  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename],[data-goal],[data-goal-new],[data-goal-edit],[data-goal-archive],[data-goal-task],[data-batch],[data-retry],[data-rename],[data-node-rename],[data-node-labels],[data-archive],[data-unarchive],[data-archive-group]");
+  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename],[data-goal],[data-goal-new],[data-goal-edit],[data-goal-archive],[data-goal-task],[data-batch],[data-retry],[data-rename],[data-node-rename],[data-node-labels],[data-archive],[data-unarchive],[data-archive-group],[data-profile-edit],[data-profile-archive],[data-proj-instr],[data-goal-instr]");
   if (!t) return;
+  if (t.dataset.profileEdit !== undefined) { profileEdit = t.dataset.profileEdit || null; return openAdmin("profiles"); }
+  if (t.dataset.profileArchive) return toggleProfile(t.dataset.profileArchive);
+  if (t.dataset.projInstr !== undefined) return saveInstructions("project");
+  if (t.dataset.goalInstr !== undefined) return saveInstructions("goal");
   if (t.dataset.pick !== undefined) return setMachine(t.dataset.pick);
   if (t.dataset.view) { ev.preventDefault(); return setView(t.dataset.view); }
   if (t.dataset.project) return openProject(t.dataset.project);
@@ -2181,6 +2322,7 @@ document.addEventListener("submit", (ev) => {
   if (ev.target.dataset.form) { ev.preventDefault(); submitAdminForm(ev.target); }
 });
 document.addEventListener("input", (ev) => {
+  if (ev.target.id === "goal-instr") S.goalInstrDraft = ev.target.value; // the goal page re-renders on updates
   if (ev.target.id === "search") { S.filter.q = ev.target.value.trim().toLowerCase(); renderList(); searchSoon(ev.target.value.trim()); }
   if (ev.target.id === "machine-q") renderMachineOptions(ev.target.value.trim().toLowerCase());
   if (ev.target.id === "fleet-q") { S.fleet.q = ev.target.value.trim(); renderFleet(); }

@@ -193,3 +193,16 @@ CREATE INDEX IF NOT EXISTS events_by_at ON events(at);
 CREATE INDEX IF NOT EXISTS sessions_by_dispatch ON sessions(dispatch_id);
 CREATE INDEX IF NOT EXISTS sessions_by_updated  ON sessions(updated_at);
 -- Indexes on columns added by migration live in store.go (postMigrate).
+
+-- V0.8 agent profiles (design §5.2). body is a proto.ProfileBody.
+CREATE TABLE IF NOT EXISTS agent_profiles (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, agent_kind TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1, body TEXT NOT NULL DEFAULT '{}',
+  archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS profile_assignments (
+  profile_id TEXT NOT NULL REFERENCES agent_profiles(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL, scope_id TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (profile_id, scope, scope_id)
+);
+CREATE INDEX IF NOT EXISTS profile_assignments_by_scope ON profile_assignments(scope, scope_id);

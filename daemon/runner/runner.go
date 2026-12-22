@@ -54,6 +54,8 @@ type ControlRequest struct {
 	ApprovalID string         `json:"approval_id,omitempty"`
 	Decision   proto.Decision `json:"decision,omitempty"`
 	Note       string         `json:"note,omitempty"` // operator note forwarded with an approval decision
+	// Profile goes with OpSend (V0.8).
+	Profile *proto.EffectiveProfile `json:"profile,omitempty"`
 }
 
 type ControlResponse struct {
@@ -92,7 +94,14 @@ type Spec struct {
 type Turn struct {
 	TurnID string `json:"turn_id"`
 	Text   string `json:"text"`
+	// Profile is the agent profile for this turn (V0.8). KeepProfile runs
+	// with the previous turn's profile (a resumed turn has none of its own).
+	Profile     *proto.EffectiveProfile `json:"profile,omitempty"`
+	KeepProfile bool                    `json:"keep_profile,omitempty"`
 }
+
+// ProfileFile holds the profile of the latest turn (profile.json).
+const ProfileFile = "profile.json"
 
 // Meta is meta.json.
 type Meta struct {

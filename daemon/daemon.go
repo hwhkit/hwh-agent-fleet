@@ -159,7 +159,7 @@ func (d *Daemon) emitErr(kind proto.EventKind, sessionID, commandID string, body
 }
 
 func (d *Daemon) capabilities() []proto.Capability {
-	return []proto.Capability{proto.CapGitSummary, proto.CapObserveSessions, proto.CapObserveTranscript}
+	return []proto.Capability{proto.CapGitSummary, proto.CapObserveSessions, proto.CapObserveTranscript, proto.CapProfile}
 }
 
 // InventoryRefresh is how often agent detection is re-run in the background.

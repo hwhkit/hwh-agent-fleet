@@ -116,6 +116,10 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"enroll_tokens", "max_uses", "INTEGER NOT NULL DEFAULT 1"}, // V0.7
 	{"enroll_tokens", "uses", "INTEGER NOT NULL DEFAULT 0"},     // V0.7
 	{"sessions", "archived", "INTEGER NOT NULL DEFAULT 0"},      // V0.7
+	{"projects", "instructions", "TEXT NOT NULL DEFAULT ''"},    // V0.8
+	{"goal_groups", "instructions", "TEXT NOT NULL DEFAULT ''"}, // V0.8
+	{"sessions", "profile", "TEXT NOT NULL DEFAULT ''"},         // V0.8
+	{"dispatches", "profile_id", "TEXT NOT NULL DEFAULT ''"},    // V0.8
 }
 
 // postMigrate runs after addedColumns: DDL that references an added
@@ -293,6 +297,11 @@ func conflict(msg string) error {
 }
 
 func isNoRows(err error) bool { return errors.Is(err, sql.ErrNoRows) }
+
+func isNotFound(err error) bool {
+	var ae *proto.APIError
+	return errors.As(err, &ae) && ae.Code == proto.ErrNotFound
+}
 
 // ---------------------------------------------------------------------------
 // operator API tokens

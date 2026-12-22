@@ -340,6 +340,7 @@ func TestEndToEnd(t *testing.T) {
 	checkAgentRegistry(t, e, nodeView, reqFor("registry check"))
 	checkACP(t, e, nodeView, reqFor("please approve the deploy"))
 	checkPiAndCLI(t, e, nodeView, reqFor)
+	checkProfiles(t, e, grp.ID, proj.ID, reqFor)
 
 	// 3. Follow-up turn on the same native session. The agent was logged in
 	// meanwhile; the end of the turn re-detects agents (V0.7.1), so the
@@ -582,7 +583,7 @@ func TestEndToEnd(t *testing.T) {
 
 	var es proto.EmergencyState
 	e.do("POST", "/v1/api/emergency-stop", proto.EmergencyStopRequest{Engaged: true, Reason: "drill"}, &es)
-	if !es.Engaged || es.Stopped != 6 { // s1, s3, the fake_auto, ACP, pi and CLI sessions are idle
+	if !es.Engaged || es.Stopped != 7 { // s1, s3, the fake_auto, ACP, pi, CLI and profile sessions are idle
 		t.Fatalf("emergency: %+v", es)
 	}
 	e.waitState(s1.ID, proto.SessionStopped)
@@ -787,6 +788,66 @@ func checkPiAndCLI(t *testing.T, e *env, n proto.Node, req func(string) func(pro
 	if got := follow(cs, "and then?"); !strings.Contains(got.Summary, "User: hello cli") || !strings.HasSuffix(got.Summary, "and then?") {
 		t.Fatalf("cli follow-up: %+v", got)
 	}
+}
+
+// checkProfiles covers V0.8 round 4: a profile assigned to the machine
+// group plus the project's instructions reach the agent; env_deny still
+// applies; an edit is a new version that the next turn uses, and the
+// conversation says so.
+func checkProfiles(t *testing.T, e *env, groupID, projectID string, req func(string) func(proto.AgentKind, proto.Autonomy) proto.CreateDispatchRequest) {
+	t.Helper()
+	if code, _ := e.doError("POST", "/v1/api/profiles", proto.CreateProfileRequest{Name: "bad",
+		Body: proto.ProfileBody{Env: map[string]string{"NOT-A-NAME": "x"}}}); code != http.StatusBadRequest {
+		t.Fatalf("invalid env name: %d", code)
+	}
+	var prof proto.AgentProfile
+	e.do("POST", "/v1/api/profiles", proto.CreateProfileRequest{Name: "构建", AgentKind: fake.Kind,
+		Body: proto.ProfileBody{Model: "m1", Instructions: "Use Conventional Commits.",
+			Env: map[string]string{"FLEET_PROFILE_MARK": "p1", "FLEET_ADMIN_TOKEN": "leak"}}, // the second is on env_deny
+		Assignments: []proto.ProfileAssignment{{Scope: proto.ScopeMachineGroup, ScopeID: groupID}}}, &prof)
+	if prof.Version != 1 || len(prof.Assignments) != 1 {
+		t.Fatalf("profile: %+v", prof)
+	}
+	instr := "Tests live in ./e2e."
+	e.do("PATCH", "/v1/api/projects/"+projectID, proto.UpdateProjectRequest{Instructions: &instr}, &proto.Project{})
+
+	var pv proto.DispatchPreview
+	e.do("POST", "/v1/api/dispatches/preview", req("whoami")(fake.Kind, proto.AutonomyFullAuto), &pv)
+	if len(pv.Targets) != 1 || pv.Targets[0].Profile != "构建 v1 + 项目说明" {
+		t.Fatalf("preview: %+v", pv.Targets)
+	}
+	var resp proto.CreateDispatchResponse
+	e.do("POST", "/v1/api/dispatches", req("whoami")(fake.Kind, proto.AutonomyFullAuto), &resp)
+	s := e.waitState(resp.Sessions[0].ID, proto.SessionIdle)
+	want := `[model=m1 instructions="Use Conventional Commits.\n\nTests live in ./e2e." mark=p1 admin_token=]`
+	if !strings.HasSuffix(s.Summary, want) || s.Profile != "构建 v1 + 项目说明" {
+		t.Fatalf("first turn: %q (profile %q)", s.Summary, s.Profile)
+	}
+
+	m2 := proto.ProfileBody{Model: "m2", Instructions: "Use Conventional Commits.", Env: map[string]string{"FLEET_PROFILE_MARK": "p2"}}
+	var upd proto.AgentProfile
+	e.do("PATCH", "/v1/api/profiles/"+prof.ID, proto.UpdateProfileRequest{Body: &m2}, &upd)
+	if upd.Version != 2 {
+		t.Fatalf("an edited body is a new version: %+v", upd)
+	}
+	var tr proto.Turn
+	e.do("POST", "/v1/api/sessions/"+s.ID+"/messages", proto.SendMessageRequest{Text: "whoami again"}, &tr)
+	e.waitTurn(s.ID, tr.ID)
+	s = e.waitState(s.ID, proto.SessionIdle)
+	if !strings.Contains(s.Summary, "[model=m2 ") || !strings.Contains(s.Summary, "mark=p2") || s.Profile != "构建 v2 + 项目说明" {
+		t.Fatalf("next turn uses v2: %q (profile %q)", s.Summary, s.Profile)
+	}
+	var msgs []proto.EventPayload
+	e.do("GET", "/v1/api/sessions/"+s.ID+"/messages", nil, &msgs)
+	if !hasMessage(msgs, "使用配置档：构建 v1 + 项目说明") || !hasMessage(msgs, "配置档：构建 v1 + 项目说明 → 构建 v2 + 项目说明") {
+		t.Fatalf("profile notes missing from the conversation (%d events)", len(msgs))
+	}
+	// Other agents are not affected by a fake-only profile; clean up so
+	// later steps see the project without instructions.
+	empty := ""
+	e.do("PATCH", "/v1/api/projects/"+projectID, proto.UpdateProjectRequest{Instructions: &empty}, &proto.Project{})
+	archived := true
+	e.do("PATCH", "/v1/api/profiles/"+prof.ID, proto.UpdateProfileRequest{Archived: &archived}, &proto.AgentProfile{})
 }
 
 // doError sends a request expected to fail and returns the status and error.

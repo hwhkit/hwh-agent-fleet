@@ -8,7 +8,8 @@
 // --restore-chat-history); otherwise the driver keeps a short transcript in
 // the session's state directory and puts it in front of the next prompt.
 //
-// Placeholders in the template: {prompt}, {prompt_file}, {workdir},
+// Placeholders in the template: {prompt}, {prompt_file}, {workdir}, {model}
+// (agent profile or agent_options; "--model {model}" is dropped when unset),
 // {state_dir} (the session's directory under the daemon, for the agent's
 // own history files, so they do not land in the project).
 package cli
@@ -149,6 +150,27 @@ func Args(tpl adapters.CLITemplate, resume, inRepo bool, prompt, promptPath, wor
 	return out
 }
 
+// withModel fills {model}; an argument pair like "--model {model}" is
+// dropped when no model is set.
+func withModel(args []string, model string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.Contains(a, "{model}") {
+			out = append(out, a)
+			continue
+		}
+		if model == "" {
+			if a == "{model}" && len(out) > 0 && strings.HasPrefix(out[len(out)-1], "-") {
+				out = out[:len(out)-1] // the flag before it
+			}
+			continue
+		}
+		out = append(out, strings.ReplaceAll(a, "{model}", model))
+	}
+	return out
+}
+
 // inGitRepo reports whether dir or a parent holds .git.
 func inGitRepo(dir string) bool {
 	for d := filepath.Clean(dir); ; {
@@ -182,6 +204,9 @@ func (a *Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adap
 	if followUp && !native {
 		prompt = withContext(readContext(spec.StateDir), spec.Prompt)
 	}
+	if !native { // a fresh run knows nothing: the profile's instructions come first (V0.8)
+		prompt = adapters.WithInstructions(spec.Profile, prompt)
+	}
 
 	var stdin []byte
 	promptPath := ""
@@ -199,6 +224,7 @@ func (a *Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adap
 		defer os.Remove(promptPath)
 	}
 	args := append(append([]string{}, a.spec.Args...), Args(a.tpl, native, inGitRepo(spec.Workdir), prompt, promptPath, spec.Workdir, spec.StateDir)...)
+	args = withModel(args, adapters.ProfileModel(spec))
 
 	cmd := exec.Command(path, args...)
 	cmd.Dir = spec.Workdir

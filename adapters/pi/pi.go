@@ -134,7 +134,8 @@ func (a *Adapter) Close() error {
 func (a *Adapter) ensure(spec adapters.TurnSpec) (*piProc, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if p := a.agent; p != nil && !p.dead() && p.cwd == spec.Workdir && (spec.NativeSessionID == "" || p.sessionID == spec.NativeSessionID) {
+	if p := a.agent; p != nil && !p.dead() && p.cwd == spec.Workdir && (spec.NativeSessionID == "" || p.sessionID == spec.NativeSessionID) &&
+		p.profileSHA == adapters.ProfileSHA(spec) {
 		return p, nil
 	}
 	if a.agent != nil {
@@ -149,8 +150,11 @@ func (a *Adapter) ensure(spec adapters.TurnSpec) (*piProc, error) {
 	if spec.NativeSessionID != "" {
 		args = append(args, "--session", spec.NativeSessionID)
 	}
-	if m := spec.Options["model"]; m != "" {
+	if m := adapters.ProfileModel(spec); m != "" { // node option, else the agent profile (V0.8)
 		args = append(args, "--model", m)
+	}
+	if spec.Profile != nil && spec.Profile.Body.Instructions != "" {
+		args = append(args, "--append-system-prompt", spec.Profile.Body.Instructions)
 	}
 	if t := spec.Options["thinking"]; t != "" {
 		args = append(args, "--thinking", t)
@@ -173,7 +177,7 @@ func (a *Adapter) ensure(spec adapters.TurnSpec) (*piProc, error) {
 		p.kill()
 		return nil, errors.New("pi reported no session id")
 	}
-	p.sessionID = st.SessionID
+	p.sessionID, p.profileSHA = st.SessionID, adapters.ProfileSHA(spec)
 	a.agent = p
 	return p, nil
 }
@@ -263,13 +267,14 @@ func (a *Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adap
 // ---------------------------------------------------------------- process
 
 type piProc struct {
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	cwd       string
-	sessionID string
-	stderr    *tailBuffer
-	done      chan struct{} // stdout ended
-	exited    chan struct{}
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	cwd        string
+	sessionID  string
+	profileSHA string // model, instructions and env are fixed at start
+	stderr     *tailBuffer
+	done       chan struct{} // stdout ended
+	exited     chan struct{}
 
 	wmu     sync.Mutex
 	next    atomic.Int64

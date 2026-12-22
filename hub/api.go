@@ -395,6 +395,33 @@ func (s *Server) handleUpdateGoalGroup(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, v, err)
 }
 
+// Agent profiles (V0.8 design §5.2).
+
+func (s *Server) handleListProfiles(w http.ResponseWriter, r *http.Request) {
+	v, err := s.store.ListProfiles(r.Context())
+	respond(w, http.StatusOK, v, err)
+}
+
+func (s *Server) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
+	var req proto.CreateProfileRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.CreateProfile(r.Context(), req, actor(r))
+	respond(w, http.StatusCreated, v, err)
+}
+
+func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
+	var req proto.UpdateProfileRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	v, err := s.store.UpdateProfile(r.Context(), r.PathValue("id"), req, actor(r))
+	respond(w, http.StatusOK, v, err)
+}
+
 func (s *Server) handleRetryDispatch(w http.ResponseWriter, r *http.Request) {
 	var req proto.RetryDispatchRequest
 	if r.ContentLength != 0 {

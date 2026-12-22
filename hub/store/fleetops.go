@@ -19,6 +19,7 @@ import (
 
 type dispatchPlan struct {
 	project proto.Project
+	goal    proto.GoalGroup
 	preview proto.DispatchPreview
 }
 
@@ -47,7 +48,16 @@ func (t *txn) planDispatch(req proto.CreateDispatchRequest) (dispatchPlan, error
 			locs[l.NodeID] = l.Path
 		}
 	}
-	dp.project = project
+	dp.project, dp.goal = project, goal
+	if req.ProfileID != "" {
+		p, err := t.profile(req.ProfileID)
+		if err != nil {
+			return dp, err
+		}
+		if p.Archived || (p.AgentKind != "" && p.AgentKind != req.Target.AgentKind) {
+			return dp, badRequest("profile " + p.Name + " does not apply to " + string(req.Target.AgentKind))
+		}
+	}
 	dp.preview = proto.DispatchPreview{Targets: []proto.DispatchTarget{},
 		Autonomy: proto.ResolveAutonomy(req.Autonomy, goal.DefaultAutonomy, project.DefaultAutonomy, "")}
 	for _, n := range nodes {
@@ -65,8 +75,12 @@ func (t *txn) planDispatch(req proto.CreateDispatchRequest) (dispatchPlan, error
 		case locs[n.ID] == "":
 			skip(proto.ErrUnsupported, "project has no location on this node")
 		default:
+			ep, note, err := t.profileFor(n, profileInput{kind: req.Target.AgentKind, project: project, goal: goal, dispatchProfileID: req.ProfileID})
+			if err != nil {
+				return dp, err
+			}
 			dp.preview.Targets = append(dp.preview.Targets, proto.DispatchTarget{NodeID: n.ID, NodeName: n.Name,
-				Presence: n.Presence, Workdir: locs[n.ID]})
+				Presence: n.Presence, Workdir: locs[n.ID], Profile: ep.Label(), ProfileNote: note})
 		}
 	}
 	if m := req.Target.MaxNodes; m > 0 && len(dp.preview.Targets) > m {

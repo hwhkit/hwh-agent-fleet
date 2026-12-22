@@ -34,7 +34,7 @@ type AgentSpec struct {
 }
 
 // CLITemplate describes a one-shot command line agent (design §4.4).
-// Placeholders: {prompt}, {prompt_file}, {workdir}, {state_dir}.
+// Placeholders: {prompt}, {prompt_file}, {workdir}, {state_dir}, {model}.
 type CLITemplate struct {
 	First     []string `json:"first"`                // arguments for the first turn
 	Resume    []string `json:"resume,omitempty"`     // arguments for follow-ups; empty = carry a transcript instead

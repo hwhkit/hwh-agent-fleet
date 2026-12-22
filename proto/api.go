@@ -70,6 +70,7 @@ const (
 	EntityNode         EntityType = "node"
 	EntityMachineGroup EntityType = "machine_group"
 	EntityGoalGroup    EntityType = "goal_group"
+	EntityProfile      EntityType = "profile" // V0.8
 	EntityProject      EntityType = "project"
 	EntitySession      EntityType = "session"
 	EntityTurn         EntityType = "turn"
@@ -113,6 +114,7 @@ type Snapshot struct {
 	Nodes         []Node         `json:"nodes"`
 	MachineGroups []MachineGroup `json:"machine_groups"`
 	GoalGroups    []GoalGroup    `json:"goal_groups"`
+	Profiles      []AgentProfile `json:"profiles"` // V0.8
 	Projects      []Project      `json:"projects"`
 	Sessions      []Session      `json:"sessions"`
 	Approvals     []Approval     `json:"approvals"` // pending only
@@ -129,6 +131,9 @@ type CreateDispatchRequest struct {
 	WorkdirMode WorkdirMode    `json:"workdir_mode,omitempty"`
 	GoalGroupID string         `json:"goal_group_id,omitempty"`
 	TTLSec      int            `json:"ttl_sec,omitempty"` // 0 = wait for the node indefinitely
+	// ProfileID adds a profile for this dispatch only, as the most specific
+	// layer (V0.8).
+	ProfileID string `json:"profile_id,omitempty"`
 }
 
 type CreateDispatchResponse struct {
@@ -159,6 +164,10 @@ type DispatchTarget struct {
 	NodeName string       `json:"node_name"`
 	Presence NodePresence `json:"presence"` // offline targets queue until the node returns
 	Workdir  string       `json:"workdir"`
+	// Profile names the effective agent profile there (V0.8); ProfileNote
+	// says why none applies although one is assigned (an older daemon).
+	Profile     string `json:"profile,omitempty"`
+	ProfileNote string `json:"profile_note,omitempty"`
 }
 
 // StopDispatchResponse is POST /v1/api/dispatches/{id}/stop.
@@ -314,6 +323,7 @@ type UpdateGoalGroupRequest struct {
 	Description     *string   `json:"description,omitempty"`
 	DefaultAutonomy *Autonomy `json:"default_autonomy,omitempty"`
 	Archived        *bool     `json:"archived,omitempty"`
+	Instructions    *string   `json:"instructions,omitempty"` // V0.8
 }
 
 // RetryDispatchRequest is POST /v1/api/dispatches/{id}/retry (V0.7): run the
@@ -326,8 +336,9 @@ type RetryDispatchRequest struct {
 
 // UpdateProjectRequest is PATCH /v1/api/projects/{id} (V0.7).
 type UpdateProjectRequest struct {
-	Name      *string `json:"name,omitempty"`
-	VCSRemote *string `json:"vcs_remote,omitempty"`
+	Name         *string `json:"name,omitempty"`
+	VCSRemote    *string `json:"vcs_remote,omitempty"`
+	Instructions *string `json:"instructions,omitempty"` // V0.8
 }
 
 // MergeProjectsRequest is POST /v1/api/projects/{id}/merge (V0.7): the
@@ -348,6 +359,7 @@ type CreateGoalGroupRequest struct {
 	Name            string   `json:"name"`
 	Description     string   `json:"description,omitempty"`
 	DefaultAutonomy Autonomy `json:"default_autonomy,omitempty"`
+	Instructions    string   `json:"instructions,omitempty"` // V0.8
 }
 
 type UpdateNodeRequest struct {

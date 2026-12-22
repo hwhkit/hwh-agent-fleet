@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,9 +139,27 @@ func (Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapter
 		return res, nil
 	}
 	reply := "echo: " + spec.Prompt
+	if strings.Contains(spec.Prompt, "whoami") { // V0.8: what the agent profile handed over
+		model, instr := "", ""
+		if spec.Profile != nil {
+			model, instr = spec.Profile.Body.Model, spec.Profile.Body.Instructions
+		}
+		reply += fmt.Sprintf(" [model=%s instructions=%q mark=%s admin_token=%s]", model, instr,
+			envOf(spec.Env, "FLEET_PROFILE_MARK"), envOf(spec.Env, "FLEET_ADMIN_TOKEN"))
+	}
 	_ = sink.Emit(proto.EvtSessionMessage, proto.SessionMessageBody{TurnID: spec.TurnID, Role: proto.RoleAssistant, Text: reply})
 	res.Outcome, res.Summary = proto.OutcomeSuccess, reply
 	return res, nil
+}
+
+func envOf(env []string, name string) string {
+	v := ""
+	for _, kv := range env {
+		if k, val, ok := strings.Cut(kv, "="); ok && k == name {
+			v = val
+		}
+	}
+	return v
 }
 
 // approvalWindow is the hot window; AGENT_FLEET_FAKE_APPROVAL_WINDOW lets

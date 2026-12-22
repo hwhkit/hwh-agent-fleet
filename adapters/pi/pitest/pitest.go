@@ -24,7 +24,7 @@ import (
 
 // Main runs the fake with args (without the program name).
 func Main(args []string) int {
-	session := ""
+	session, model, appended := "", "", ""
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--version":
@@ -40,12 +40,18 @@ func Main(args []string) int {
 		case "--session":
 			i++
 			session = args[i]
+		case "--model":
+			i++
+			model = args[i]
+		case "--append-system-prompt":
+			i++
+			appended = args[i]
 		}
 	}
 	if session == "" {
 		session = uuid.NewString()
 	}
-	f := &fake{session: session, out: bufio.NewWriter(os.Stdout), abort: make(chan struct{}, 1)}
+	f := &fake{session: session, out: bufio.NewWriter(os.Stdout), abort: make(chan struct{}, 1), model: model, appended: appended}
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	for sc.Scan() {
@@ -60,11 +66,13 @@ func Main(args []string) int {
 }
 
 type fake struct {
-	session string
-	mu      sync.Mutex
-	out     *bufio.Writer
-	running bool
-	abort   chan struct{}
+	session  string
+	model    string // --model, reported by the "whoami" prompt
+	appended string // --append-system-prompt
+	mu       sync.Mutex
+	out      *bufio.Writer
+	running  bool
+	abort    chan struct{}
 }
 
 func (f *fake) write(v any) {
@@ -147,6 +155,9 @@ func (f *fake) run(msg string) {
 			return
 		case <-time.After(5 * time.Second):
 		}
+	}
+	if strings.Contains(msg, "whoami") {
+		msg += fmt.Sprintf(" [model=%s system=%s mark=%s]", f.model, f.appended, os.Getenv("FLEET_PROFILE_MARK"))
 	}
 	f.write(map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "delta": "echo"}})
 	f.write(map[string]any{"type": "tool_execution_start", "toolCallId": "c1", "toolName": "bash", "args": map[string]any{"command": "echo hi"}})

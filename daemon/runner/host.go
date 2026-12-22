@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -48,7 +49,11 @@ func Main(args []string) int {
 	return 0
 }
 
-type turnReq struct{ id, text string }
+type turnReq struct {
+	id, text string
+	profile  *proto.EffectiveProfile
+	keep     bool // use the previous turn's profile
+}
 
 type host struct {
 	dir, sock string
@@ -121,7 +126,7 @@ func (h *host) run() error {
 	_ = WriteMeta(h.dir, h.meta)
 	var t Turn
 	if err := ReadJSON(filepath.Join(h.dir, TurnFile), &t); err == nil {
-		h.queued = &turnReq{t.TurnID, t.Text}
+		h.queued = &turnReq{id: t.TurnID, text: t.Text, profile: t.Profile, keep: t.KeepProfile}
 		_ = os.Remove(filepath.Join(h.dir, TurnFile))
 	}
 	if h.queued == nil && h.meta.State == proto.SessionStarting {
@@ -169,6 +174,32 @@ func (h *host) run() error {
 	}
 }
 
+// lastProfile is the profile the previous turn ran with.
+func (h *host) lastProfile() *proto.EffectiveProfile {
+	var p *proto.EffectiveProfile
+	_ = ReadJSON(filepath.Join(h.dir, ProfileFile), &p)
+	return p
+}
+
+// profileNote tells the conversation when the agent profile changes
+// between turns (design §5.2: "配置档 v3 → v4").
+func profileNote(prev, cur *proto.EffectiveProfile) string {
+	switch {
+	case prev == nil && cur == nil:
+		return ""
+	case prev == nil:
+		return "使用配置档：" + cur.Label()
+	case cur == nil:
+		return "不再使用配置档（之前：" + prev.Label() + "）"
+	case prev.SHA256 == cur.SHA256:
+		return ""
+	case prev.Label() == cur.Label():
+		return "配置档内容已更新：" + cur.Label()
+	default:
+		return "配置档：" + prev.Label() + " → " + cur.Label()
+	}
+}
+
 func (h *host) wake() {
 	select {
 	case h.wakeCh <- struct{}{}:
@@ -189,11 +220,32 @@ func (h *host) runTurn(t turnReq) {
 	native, ctl := h.meta.NativeSessionID, h.ctl
 	h.recordLocked(proto.EvtTurnStarted, t.id, proto.TurnStartedBody{TurnID: t.id})
 	h.recordLocked(proto.EvtSessionMessage, t.id, proto.SessionMessageBody{TurnID: t.id, Role: proto.RoleUser, Text: t.text})
+	prev := h.lastProfile()
+	prof := t.profile
+	if t.keep {
+		prof = prev
+	}
+	if note := profileNote(prev, prof); note != "" {
+		h.recordLocked(proto.EvtSessionMessage, t.id, proto.SessionMessageBody{TurnID: t.id, Role: proto.RoleSystem, Tool: "profile", Text: note})
+	}
+	_ = WriteJSONAtomic(filepath.Join(h.dir, ProfileFile), prof)
 	h.mu.Unlock()
 
+	env := h.spec.Env
+	if prof != nil && len(prof.Body.Env) > 0 {
+		env = append([]string{}, env...)
+		keys := make([]string, 0, len(prof.Body.Env))
+		for k := range prof.Body.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			env = append(env, k+"="+prof.Body.Env[k])
+		}
+	}
 	spec := adapters.TurnSpec{SessionID: h.spec.SessionID, TurnID: t.id, Workdir: h.spec.Workdir, Prompt: t.text,
-		Autonomy: h.spec.Autonomy, NativeSessionID: native, Env: h.spec.Env, Options: h.spec.AgentOptions,
-		ApprovalAddr: h.sock + "-apv", StateDir: h.dir}
+		Autonomy: h.spec.Autonomy, NativeSessionID: native, Env: env, Options: h.spec.AgentOptions,
+		ApprovalAddr: h.sock + "-apv", StateDir: h.dir, Profile: prof}
 	res, err := h.adapter.RunTurn(context.Background(), spec, &sink{h: h, turnID: t.id}, ctl)
 	if err != nil {
 		res.Outcome, res.Summary = proto.OutcomeError, err.Error()
@@ -338,7 +390,7 @@ func (h *host) handle(req ControlRequest) ControlResponse {
 		if h.inFlight || h.queued != nil || !proto.AcceptsFollowUp(h.meta.State) {
 			return fail(fmt.Sprintf("session is %s; cannot accept a follow-up", h.meta.State))
 		}
-		h.queued = &turnReq{req.TurnID, req.Text}
+		h.queued = &turnReq{id: req.TurnID, text: req.Text, profile: req.Profile}
 		h.wake()
 	case OpInterrupt:
 		if h.inFlight {

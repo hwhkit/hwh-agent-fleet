@@ -72,7 +72,7 @@ func TurnArgs(spec adapters.TurnSpec) []string {
 	default:
 		args = append(args, "--sandbox", opt(spec, "gated_sandbox", "read-only"))
 	}
-	if m := opt(spec, "model", ""); m != "" {
+	if m := adapters.ProfileModel(spec); m != "" { // node option, else the agent profile (V0.8)
 		args = append(args, "-m", m)
 	}
 	if p := opt(spec, "profile", ""); p != "" {
@@ -101,7 +101,11 @@ func (*Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adapte
 	cmd := exec.CommandContext(ctx, path, TurnArgs(spec)...)
 	cmd.Dir = spec.Workdir
 	cmd.Env = append(os.Environ(), spec.Env...)
-	cmd.Stdin = strings.NewReader(spec.Prompt)
+	prompt := spec.Prompt
+	if spec.NativeSessionID == "" { // profile instructions open the conversation (V0.8)
+		prompt = adapters.WithInstructions(spec.Profile, prompt)
+	}
+	cmd.Stdin = strings.NewReader(prompt)
 	cmd.WaitDelay = 10 * time.Second // a grandchild holding the pipes cannot hang Wait
 	proc.Prepare(cmd, true)
 	stdout, err := cmd.StdoutPipe()

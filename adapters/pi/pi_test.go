@@ -106,6 +106,30 @@ func TestTurnsAndResume(t *testing.T) {
 	}
 }
 
+// V0.8: model and instructions are launch arguments; a new profile
+// restarts pi on the same session.
+func TestProfile(t *testing.T) {
+	dir := t.TempDir()
+	a := fakePi(t)
+	turnWith := func(native string, p *proto.EffectiveProfile) adapters.TurnResult {
+		r, err := a.RunTurn(context.Background(), adapters.TurnSpec{TurnID: "t", Workdir: dir, Prompt: "whoami", Autonomy: proto.AutonomyFullAuto,
+			NativeSessionID: native, Profile: p, Env: []string{"FLEET_PROFILE_MARK=" + p.SHA256}}, &sink{}, make(chan adapters.Control, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	p1 := &proto.EffectiveProfile{SHA256: "v1", Body: proto.ProfileBody{Model: "anthropic/claude-sonnet-5-5", Instructions: "Be brief."}}
+	r1 := turnWith("", p1)
+	if !strings.Contains(r1.Summary, "[model=anthropic/claude-sonnet-5-5 system=Be brief. mark=v1]") {
+		t.Fatalf("v1: %+v", r1)
+	}
+	p2 := &proto.EffectiveProfile{SHA256: "v2", Body: proto.ProfileBody{Model: "openai/gpt-5"}}
+	if r2 := turnWith(r1.NativeSessionID, p2); r2.NativeSessionID != r1.NativeSessionID || !strings.Contains(r2.Summary, "[model=openai/gpt-5 system= mark=v2]") {
+		t.Fatalf("v2: %+v", r2)
+	}
+}
+
 func TestErrorsAndInterrupt(t *testing.T) {
 	dir := t.TempDir()
 	a := fakePi(t)

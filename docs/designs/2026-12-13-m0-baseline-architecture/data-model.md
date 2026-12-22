@@ -99,6 +99,9 @@ erDiagram
 ### ObservedMessage（V0.5）
 `observed_messages(session_id, pos, role, tool, text, at)`，主键 `(session_id, pos)`：观测会话的对话行，`pos` 是该行在原生 transcript 中的字节偏移，重复上报被忽略；会话删除时级联删除。
 
+### AgentProfile（V0.8）
+`id(prof_), name, agent_kind（空 = 全部智能体）, version, body{model, instructions, mcp_servers{名称:{command,args,env}}, env, plugins[], isolate_user_config}, assignments[{scope: default|machine_group|project|goal_group, scope_id}], archived`。表 `agent_profiles`、`profile_assignments`；改 `body` 时 `version` 加一。API：`GET/POST /v1/api/profiles`、`PATCH /v1/api/profiles/{id}`；快照带 `profiles`，同步流实体 `profile`。`Project` 与 `GoalGroup` 新增 `instructions`（`PATCH` 可改），`Session` 新增 `profile`（最近一回合用的配置档，如"构建机 v3 + 项目说明"），`Dispatch` 新增 `profile_id`（派发层配置档）。合并规则见 V0.8 设计 §5.2。
+
 ### Change（同步流）
 `hub_seq(全局单调), entity(node|session|...), entity_id, op(upsert|delete), data(快照), ts`
 

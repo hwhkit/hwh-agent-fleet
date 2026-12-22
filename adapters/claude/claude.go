@@ -101,13 +101,51 @@ func TurnArgs(spec adapters.TurnSpec, nativeID string, firstTurn bool, mcpConfig
 	default:
 		args = append(args, "--permission-mode", opt(spec, "gated_mode", "manual"))
 	}
+	// MCP servers: the approval bridge and the profile's servers go in one
+	// --mcp-config (it takes several configs).
+	var mcps []string
 	if mcpConfig != "" {
-		args = append(args, "--mcp-config", mcpConfig, "--permission-prompts", "host", "--permission-prompt-tool", PromptTool)
+		mcps = append(mcps, mcpConfig)
+	}
+	if c := adapters.ClaudeMCPConfig(spec.Profile); c != "" {
+		mcps = append(mcps, c)
+	}
+	if len(mcps) > 0 {
+		args = append(args, "--mcp-config")
+		args = append(args, mcps...)
+	}
+	if mcpConfig != "" {
+		args = append(args, "--permission-prompts", "host", "--permission-prompt-tool", PromptTool)
 	} else {
 		args = append(args, "--permission-prompts", "none")
 	}
 	if tools := opt(spec, "allowed_tools", ""); tools != "" {
 		args = append(args, "--allowedTools", tools)
+	}
+	return append(args, profileArgs(spec)...)
+}
+
+// profileArgs applies the agent profile (V0.8 design §5.2) as launch
+// arguments; the user's own Claude configuration is left untouched.
+func profileArgs(spec adapters.TurnSpec) []string {
+	var args []string
+	if m := adapters.ProfileModel(spec); m != "" {
+		args = append(args, "--model", m)
+	}
+	p := spec.Profile
+	if p == nil {
+		return args
+	}
+	if s := p.Body.Instructions; s != "" {
+		args = append(args, "--append-system-prompt", s)
+	}
+	for _, dir := range p.Body.Plugins {
+		args = append(args, "--plugin-dir", dir)
+	}
+	if p.Body.IsolateUserConfig {
+		// Ignore ~/.claude settings and MCP servers: every machine runs
+		// with the profile and the project's own configuration only.
+		args = append(args, "--setting-sources", "project,local", "--strict-mcp-config")
 	}
 	return args
 }

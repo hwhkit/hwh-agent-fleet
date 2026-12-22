@@ -226,13 +226,15 @@ profile_assignments(profile_id, scope, scope_id)   -- scope: default | machine_g
 
 **下发与落地**
 
-1. Hub 在生成 `session.start` / `session.send` 时解析出生效的配置档。命令体只带 `profile: {id, version, sha256}`，不带内容。
-2. daemon 发现本地没有这个版本时，经在线 RPC `profile.get` 拉取，写到 `<State>/profiles/<id>@<version>/`（daemon 自己的目录），按 sha256 校验。离线时用已缓存的版本；没有缓存就让回合失败，并给出明确原因。
+1. Hub 在生成 `session.start` / `session.send` 时，把各层合并成**生效配置档**：`profile: {sources[], sha256, body}`，直接放在命令体里（能力 `cmd.profile`，老 daemon 不发）。
+2. daemon 按本地 `env_deny` 去掉不允许的环境变量后交给 runner；runner 记下本回合用的版本，与上一回合不同就在对话里写一行"配置档：A v1 → A v2"。
+
+> **实现时的调整（第 4 轮）**：原设计是命令只带 `{id, version, sha256}`、daemon 经节点发起的 RPC `profile.get` 拉取并缓存。但节点发起的 RPC 通道还不存在，而配置档不含凭据、体积小（上限 64 KiB），直接随命令下发更简单：没有缓存失效和"离线拉不到"的失败路径，"改版本后下一回合生效"天然成立。凭据仍按 §5.3 走 `secret.fetch`，不进命令。
 3. 驱动把配置档翻译成启动参数，**不修改用户自己的智能体配置**：
 
 | 配置项 | Claude Code | Codex | ACP 工具 | 命令行模板 |
 |---|---|---|---|---|
-| 模型 | `--model` | `-c model=…` | `session/new` 参数或模板变量（待实测） | 模板变量 `{model}` |
+| 模型 | `--model` | `-m`（已有选项） | 暂不支持（ACP 没有统一方式） | 模板变量 `{model}`；pi 用 `--model` |
 | 权限模式 | `--permission-mode`（已有） | 已有映射 | 驱动内处理 `request_permission` | — |
 | 全局指令 | `--append-system-prompt` | 首条提示前缀 | 首条提示前缀 | 提示前缀 |
 | MCP | `--mcp-config <文件>`（隔离时加 `--strict-mcp-config`） | `-c mcp_servers…`（待实测） | `session/new` 的 mcpServers | — |
@@ -329,10 +331,10 @@ profile_assignments(profile_id, scope, scope_id)   -- scope: default | machine_g
 | 类别 | 变更 | 兼容方式 |
 |---|---|---|
 | 字段 | `AgentInstall.name/driver/caps/max_autonomy/profile` | 可选字段 |
-| 字段 | `SessionStartBody.profile{id,version,sha256}`、`secret_names[]` | 可选字段，能力 `cmd.profile` 开启 |
+| 字段 | `SessionStartBody.profile` / `SessionSendBody.profile`（生效配置档，第 4 轮）、`secret_names[]` | 可选字段，能力 `cmd.profile` 开启 |
 | 命令 | `agent.login` | 新能力 `cmd.agent_login` |
 | 消息 | `term.open/data/resize/close` | 已预留能力 `term.attach` |
-| RPC | `profile.get`、`secret.fetch`（节点发起）、`fs.read`、`fs.write` | 新能力 `rpc.profile`、`rpc.secret`、`rpc.fs_edit` |
+| RPC | `secret.fetch`（节点发起）、`fs.read`、`fs.write`（`profile.get` 已取消，见 §5.2） | 新能力 `rpc.secret`、`rpc.fs_edit` |
 | API | 配置档 CRUD 与分配、凭据（只写）、`/sessions/{id}/handoff`、`/nodes/{id}/terminal`（WS）、`/nodes/{id}/login` | 新接口 |
 | 存储 | `agent_profiles`、`profile_assignments`、`secrets`（密文）、`projects.instructions`、`goal_groups.instructions`、`terminal_recordings` | 增量迁移 |
 | 节点策略 | `agents[]`（自定义定义）、`accept_secrets`、`allow_file_edit`；`allow_terminal` 已有 | 缺省即关闭 |
@@ -362,7 +364,7 @@ profile_assignments(profile_id, scope, scope_id)   -- scope: default | machine_g
 | 1 ✅ | `feat/v0.8-agent-registry` | 驱动层与智能体定义、开放 `AgentKind`、`AgentInstall` 新字段、控制台按能力显隐、`MaxAutonomy` 拒绝 | 假智能体声明"不支持审批"时，派发"受控"被拒且原因清楚；能力矩阵显示正确 |
 | 2 ✅ | `feat/v0.8-acp-driver` | ACP 通用驱动（新建、续接、提示、更新、审批、取消），e2e 加一个假 ACP 智能体 | 假 ACP 智能体跑通审批往返与中断；用 Gemini CLI、OpenCode 实测一轮 |
 | 3 ✅（真实模型调用待有 key 后验证） | `feat/v0.8-pi-and-cli` | pi 原生驱动（RPC 模式）、命令行模板驱动 | pi 全自动任务跑通并能续接（若支持）；Aider 模板任务跑通 |
-| 4 | `feat/v0.8-profiles` | 配置档模型、分配、`profile.get`、Claude / Codex / ACP 注入、控制台配置档页、项目 / 目标说明 | 一份配置档套用到机器组后，两台机器上的 Claude 用同一模型和 MCP；改版本后下一回合生效 |
+| 4 ✅ | `feat/v0.8-profiles` | 配置档模型、分配、随命令下发、Claude / Codex / ACP / pi / 命令行注入、控制台配置档页、项目 / 目标说明 | 一份配置档套用到机器组后，两台机器上的 Claude 用同一模型和 MCP；改版本后下一回合生效 |
 | 5 | `feat/v0.8-login-terminal` | PTY（Unix / ConPTY）、登录向导、远程终端、二次验证、审计、兼容性测试与能力矩阵 | 在控制台完成一台机器的 `claude auth login`；终端未开启的机器上，按钮不出现且 API 拒绝 |
 | 6 | `feat/v0.8-secrets-handoff` | 凭据库、`secret.fetch`、文件面板、交接 | API Key 不出现在任何磁盘文件、日志或事件中（测试扫描）；交接到另一台机器后新会话带有摘要 |
 

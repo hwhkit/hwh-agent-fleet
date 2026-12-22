@@ -537,6 +537,15 @@ button.link:hover { background: none; color: var(--accent-text); }
 .crumb a, .sub a { color: var(--accent-text); text-decoration: none; }
 .psec { max-width: 1000px; margin-bottom: 24px; }
 .psec h3 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--text-2); }
+/* V0.8 instructions for agents (project / goal pages) */
+details.instr-sec > summary { list-style: none; cursor: pointer; }
+details.instr-sec > summary::-webkit-details-marker { display: none; }
+details.instr-sec > summary h3 { display: inline; }
+details.instr-sec > summary h3::after { content: " ▸"; color: var(--text-3); }
+details.instr-sec[open] > summary h3::after { content: " ▾"; }
+details.instr-sec p.muted { margin: 4px 0 8px; font-size: 12.5px; }
+details.instr-sec textarea { width: 100%; box-sizing: border-box; font: inherit; }
+details.instr-sec .row { margin-top: 8px; }
 .fanout { padding: 10px 10px 8px 14px; } .fanout textarea { min-height: 44px; }
 .agent-sel { width: auto; padding: 4px 26px 4px 10px; font-size: 12.5px; border-radius: 999px; }
 .addlocs { margin-top: 8px; }

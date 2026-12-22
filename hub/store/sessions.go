@@ -14,7 +14,7 @@ import (
 
 const sessionCols = `id, node_id, project_id, agent_kind, goal_group_id, dispatch_id, origin, title, state,
 	state_version, autonomy, native_session_id, workdir, worktree, last_turn_outcome, summary, unread, usage,
-	created_at, updated_at, git_summary, archived`
+	created_at, updated_at, git_summary, archived, profile`
 
 func scanSession(r scanner) (proto.Session, error) {
 	var s proto.Session
@@ -22,7 +22,7 @@ func scanSession(r scanner) (proto.Session, error) {
 	var created, updated string
 	err := r.Scan(&s.ID, &s.NodeID, &s.ProjectID, &s.AgentKind, &goal, &dsp, &s.Origin, &s.Title, &s.State,
 		&s.StateVersion, &s.Autonomy, &native, &s.Workdir, &wt, &s.LastTurnOutcome, &s.Summary, &s.Unread, &usage,
-		&created, &updated, &git, &s.Archived)
+		&created, &updated, &git, &s.Archived, &s.Profile)
 	if err != nil {
 		return s, err
 	}
@@ -52,10 +52,10 @@ func (t *txn) session(id string) (proto.Session, error) {
 }
 
 func (t *txn) insertSession(s proto.Session) error {
-	_, err := t.exec(`INSERT INTO sessions(`+sessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := t.exec(`INSERT INTO sessions(`+sessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.ID, s.NodeID, s.ProjectID, s.AgentKind, nullStr(s.GoalGroupID), nullStr(s.DispatchID), s.Origin, s.Title,
 		s.State, s.StateVersion, s.Autonomy, nullStr(s.NativeSessionID), s.Workdir, nil, s.LastTurnOutcome,
-		s.Summary, s.Unread, nil, s.CreatedAt.Format(time.RFC3339Nano), s.UpdatedAt.Format(time.RFC3339Nano), nil, s.Archived)
+		s.Summary, s.Unread, nil, s.CreatedAt.Format(time.RFC3339Nano), s.UpdatedAt.Format(time.RFC3339Nano), nil, s.Archived, s.Profile)
 	if err != nil {
 		return err
 	}
@@ -85,9 +85,9 @@ func (t *txn) saveSessionAt(s *proto.Session, at time.Time) error {
 		usage = mustJSON(s.Usage)
 	}
 	_, err := t.exec(`UPDATE sessions SET state = ?, state_version = ?, native_session_id = ?, workdir = ?, worktree = ?,
-		last_turn_outcome = ?, summary = ?, unread = ?, usage = ?, title = ?, updated_at = ?, git_summary = ?, archived = ? WHERE id = ?`,
+		last_turn_outcome = ?, summary = ?, unread = ?, usage = ?, title = ?, updated_at = ?, git_summary = ?, archived = ?, profile = ? WHERE id = ?`,
 		s.State, s.StateVersion, nullStr(s.NativeSessionID), s.Workdir, wt, s.LastTurnOutcome, s.Summary, s.Unread,
-		usage, s.Title, s.UpdatedAt.Format(time.RFC3339Nano), git, s.Archived, s.ID)
+		usage, s.Title, s.UpdatedAt.Format(time.RFC3339Nano), git, s.Archived, s.Profile, s.ID)
 	if err != nil {
 		return err
 	}
@@ -175,7 +175,7 @@ func (s *SQLite) CreateDispatch(ctx context.Context, req proto.CreateDispatchReq
 		if err != nil {
 			return err
 		}
-		project, autonomy, plans := dp.project, dp.preview.Autonomy, dp.preview.Targets
+		plans := dp.preview.Targets
 		resp.Skipped = dp.preview.Skipped
 		nowT := time.Now().UTC()
 		var deadline *time.Time
@@ -184,23 +184,23 @@ func (s *SQLite) CreateDispatch(ctx context.Context, req proto.CreateDispatchReq
 			deadline = &d
 		}
 		d := proto.Dispatch{ID: req.ID, Instruction: req.Instruction, Target: req.Target, Autonomy: req.Autonomy,
-			WorkdirMode: req.WorkdirMode, GoalGroupID: req.GoalGroupID, CreatedBy: actor, CreatedAt: nowT}
+			WorkdirMode: req.WorkdirMode, GoalGroupID: req.GoalGroupID, CreatedBy: actor, CreatedAt: nowT, ProfileID: req.ProfileID}
 
 		if len(plans) == 0 {
 			return &proto.APIError{Code: proto.ErrUnsupported, Message: noTargetMessage("no node matched the target", resp.Skipped),
 				Details: map[string]any{"skipped": resp.Skipped}}
 		}
 
-		if _, err := t.exec(`INSERT INTO dispatches(id, instruction, target, autonomy, workdir_mode, goal_group_id, created_by, created_at)
-			VALUES (?,?,?,?,?,?,?,?)`, d.ID, d.Instruction, mustJSON(d.Target), d.Autonomy, d.WorkdirMode,
-			nullStr(d.GoalGroupID), d.CreatedBy, d.CreatedAt.Format(time.RFC3339Nano)); err != nil {
+		if _, err := t.exec(`INSERT INTO dispatches(id, instruction, target, autonomy, workdir_mode, goal_group_id, created_by, created_at, profile_id)
+			VALUES (?,?,?,?,?,?,?,?,?)`, d.ID, d.Instruction, mustJSON(d.Target), d.Autonomy, d.WorkdirMode,
+			nullStr(d.GoalGroupID), d.CreatedBy, d.CreatedAt.Format(time.RFC3339Nano), d.ProfileID); err != nil {
 			return err
 		}
 		if err := t.change(proto.EntityDispatch, d.ID, proto.OpUpsert, d); err != nil {
 			return err
 		}
 		resp.Dispatch = d
-		if resp.Sessions, err = t.startSessions(d, req, project, autonomy, plans, deadline); err != nil {
+		if resp.Sessions, err = t.startSessions(d, req, dp, plans, deadline); err != nil {
 			return err
 		}
 		return t.audit(actor, "dispatch.created", proto.EntityDispatch, d.ID, map[string]any{"sessions": len(resp.Sessions)})
@@ -210,22 +210,31 @@ func (s *SQLite) CreateDispatch(ctx context.Context, req proto.CreateDispatchReq
 
 // startSessions creates one pending session per planned node with its first
 // turn and queues the start command.
-func (t *txn) startSessions(d proto.Dispatch, req proto.CreateDispatchRequest, project proto.Project, autonomy proto.Autonomy,
+func (t *txn) startSessions(d proto.Dispatch, req proto.CreateDispatchRequest, dp dispatchPlan,
 	plans []proto.DispatchTarget, deadline *time.Time) ([]proto.Session, error) {
 	var out []proto.Session
+	project, autonomy := dp.project, dp.preview.Autonomy
 	nowT := time.Now().UTC()
 	for _, p := range plans {
+		n, err := t.node(p.NodeID)
+		if err != nil {
+			return nil, err
+		}
+		ep, _, err := t.profileFor(n, profileInput{kind: req.Target.AgentKind, project: project, goal: dp.goal, dispatchProfileID: req.ProfileID})
+		if err != nil {
+			return nil, err
+		}
 		sess := proto.Session{ID: proto.NewID(proto.PrefixSession), NodeID: p.NodeID, ProjectID: project.ID,
 			AgentKind: req.Target.AgentKind, GoalGroupID: req.GoalGroupID, DispatchID: d.ID,
 			Origin: proto.OriginManaged, Title: titleOf(req.Instruction), State: proto.SessionPending,
-			Autonomy: autonomy, Workdir: p.Workdir, CreatedAt: nowT, UpdatedAt: nowT}
+			Autonomy: autonomy, Workdir: p.Workdir, CreatedAt: nowT, UpdatedAt: nowT, Profile: ep.Label()}
 		if err := t.insertSession(sess); err != nil {
 			return nil, err
 		}
 		turnID := proto.NewID(proto.PrefixTurn)
 		cmd, err := proto.NewCommand(proto.CmdSessionStart, sess.ID, proto.SessionStartBody{
 			AgentKind: sess.AgentKind, Project: proto.ProjectRef{ID: project.ID, VCSRemote: project.VCSRemote, Path: p.Workdir},
-			WorkdirMode: req.WorkdirMode, TurnID: turnID, Instruction: req.Instruction, Autonomy: autonomy})
+			WorkdirMode: req.WorkdirMode, TurnID: turnID, Instruction: req.Instruction, Autonomy: autonomy, Profile: ep})
 		if err != nil {
 			return nil, err
 		}
@@ -282,7 +291,7 @@ func (s *SQLite) RetryDispatch(ctx context.Context, id string, nodeIDs []string,
 		}
 		d := prev.Dispatch
 		req := proto.CreateDispatchRequest{ID: d.ID, Instruction: d.Instruction, Autonomy: d.Autonomy, WorkdirMode: d.WorkdirMode,
-			GoalGroupID: d.GoalGroupID, Target: proto.TargetSelector{NodeIDs: nodeIDs, AgentKind: d.Target.AgentKind, ProjectID: projectID}}
+			GoalGroupID: d.GoalGroupID, ProfileID: d.ProfileID, Target: proto.TargetSelector{NodeIDs: nodeIDs, AgentKind: d.Target.AgentKind, ProjectID: projectID}}
 		if req.WorkdirMode == "" {
 			req.WorkdirMode = proto.WorkdirInPlace
 		}
@@ -295,7 +304,7 @@ func (s *SQLite) RetryDispatch(ctx context.Context, id string, nodeIDs []string,
 			return &proto.APIError{Code: proto.ErrUnsupported, Message: noTargetMessage("no node can run the retry", resp.Skipped),
 				Details: map[string]any{"skipped": resp.Skipped}}
 		}
-		if resp.Sessions, err = t.startSessions(d, req, dp.project, dp.preview.Autonomy, dp.preview.Targets, nil); err != nil {
+		if resp.Sessions, err = t.startSessions(d, req, dp, dp.preview.Targets, nil); err != nil {
 			return err
 		}
 		return t.audit(actor, "dispatch.retry", proto.EntityDispatch, d.ID, map[string]any{"sessions": len(resp.Sessions)})
@@ -467,8 +476,8 @@ func (t *txn) loadDispatchResponse(id string, resp *proto.CreateDispatchResponse
 	var target, created string
 	var goal sql.NullString
 	d := &resp.Dispatch
-	if err := t.row(`SELECT id, instruction, target, autonomy, workdir_mode, goal_group_id, created_by, created_at FROM dispatches WHERE id = ?`, id).
-		Scan(&d.ID, &d.Instruction, &target, &d.Autonomy, &d.WorkdirMode, &goal, &d.CreatedBy, &created); err != nil {
+	if err := t.row(`SELECT id, instruction, target, autonomy, workdir_mode, goal_group_id, created_by, created_at, profile_id FROM dispatches WHERE id = ?`, id).
+		Scan(&d.ID, &d.Instruction, &target, &d.Autonomy, &d.WorkdirMode, &goal, &d.CreatedBy, &created, &d.ProfileID); err != nil {
 		return err
 	}
 	_ = json.Unmarshal([]byte(target), &d.Target)
@@ -702,7 +711,18 @@ func (s *SQLite) FollowUp(ctx context.Context, sessionID, text, actor string) (p
 			return err
 		}
 		tr = proto.Turn{ID: proto.NewID(proto.PrefixTurn), SessionID: sessionID, Index: idx, Input: text}
-		cmd, err := proto.NewCommand(proto.CmdSessionSend, sessionID, proto.SessionSendBody{TurnID: tr.ID, Text: text})
+		// The profile is resolved again: an edit applies from the next turn.
+		ep, err := t.sessionProfile(sess)
+		if err != nil {
+			return err
+		}
+		if label := ep.Label(); label != sess.Profile {
+			sess.Profile = label
+			if err := t.saveSessionAt(&sess, sess.UpdatedAt); err != nil {
+				return err
+			}
+		}
+		cmd, err := proto.NewCommand(proto.CmdSessionSend, sessionID, proto.SessionSendBody{TurnID: tr.ID, Text: text, Profile: ep})
 		if err != nil {
 			return err
 		}

@@ -263,6 +263,33 @@ func TestUnguardedChangeWarning(t *testing.T) {
 	}
 }
 
+// V0.8: profile instructions open a new session, its MCP servers go to
+// session/new, its env reaches the agent; a changed profile restarts the
+// agent and the session is loaded again.
+func TestProfile(t *testing.T) {
+	a := fakeAdapter(t)
+	prof := &proto.EffectiveProfile{SHA256: "v1", Body: proto.ProfileBody{Instructions: "Be brief.",
+		MCPServers: map[string]proto.MCPServer{"issues": {Command: "issues-mcp"}}}}
+	spec := func(prompt, native string, p *proto.EffectiveProfile) adapters.TurnSpec {
+		return adapters.TurnSpec{SessionID: "s", TurnID: proto.NewID(proto.PrefixTurn), Workdir: workdir(t), Prompt: prompt,
+			Autonomy: proto.AutonomyFullAuto, NativeSessionID: native, Profile: p, Env: []string{"FLEET_PROFILE_MARK=" + p.SHA256}}
+	}
+	res, err := a.RunTurn(context.Background(), spec("whoami", "", prof), newSink(), make(chan adapters.Control, 1))
+	if err != nil || !strings.Contains(res.Summary, "Be brief.") || !strings.Contains(res.Summary, "[mcp=issues mark=v1]") {
+		t.Fatalf("first turn: %+v %v", res, err)
+	}
+	res2, _ := a.RunTurn(context.Background(), spec("whoami", res.NativeSessionID, prof), newSink(), make(chan adapters.Control, 1))
+	if strings.Contains(res2.Summary, "Be brief.") || res2.NativeSessionID != res.NativeSessionID {
+		t.Fatalf("follow-up must not repeat the instructions: %+v", res2)
+	}
+	v2 := *prof
+	v2.SHA256 = "v2"
+	res3, _ := a.RunTurn(context.Background(), spec("whoami", res.NativeSessionID, &v2), newSink(), make(chan adapters.Control, 1))
+	if res3.NativeSessionID != res.NativeSessionID || !strings.Contains(res3.Summary, "mark=v2") {
+		t.Fatalf("new profile restarts the agent on the same session: %+v", res3)
+	}
+}
+
 func TestErrors(t *testing.T) {
 	a := fakeAdapter(t)
 	if res := turn(t, a, "fail", "", proto.AutonomyFullAuto, nil, newSink()); res.Outcome != proto.OutcomeError || !strings.Contains(res.Summary, "simulated failure") {

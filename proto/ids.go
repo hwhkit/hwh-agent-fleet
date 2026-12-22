@@ -14,6 +14,7 @@ const (
 	PrefixNode         IDPrefix = "node"
 	PrefixMachineGroup IDPrefix = "mgrp"
 	PrefixGoalGroup    IDPrefix = "goal"
+	PrefixProfile      IDPrefix = "prof" // V0.8
 	PrefixProject      IDPrefix = "proj"
 	PrefixSession      IDPrefix = "sess"
 	PrefixDispatch     IDPrefix = "dsp"

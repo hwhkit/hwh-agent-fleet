@@ -62,6 +62,19 @@ type AuthMethod struct {
 	Description string `json:"description,omitempty"`
 }
 
+// StdioMCPServer is an MCP server the agent starts itself.
+type StdioMCPServer struct {
+	Name    string        `json:"name"`
+	Command string        `json:"command"`
+	Args    []string      `json:"args"`
+	Env     []EnvVariable `json:"env"`
+}
+
+type EnvVariable struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 type NewSessionRequest struct {
 	Cwd        string `json:"cwd"`
 	MCPServers []any  `json:"mcpServers"`

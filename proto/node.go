@@ -102,11 +102,15 @@ type SessionStartBody struct {
 	Autonomy       Autonomy    `json:"autonomy"`
 	NativeResumeID string      `json:"native_resume_id,omitempty"`
 	EnvAllow       []string    `json:"env_allow,omitempty"`
+	// Profile is the effective agent profile for this turn (V0.8,
+	// capability cmd.profile).
+	Profile *EffectiveProfile `json:"profile,omitempty"`
 }
 
 type SessionSendBody struct {
-	TurnID string `json:"turn_id"`
-	Text   string `json:"text"`
+	TurnID  string            `json:"turn_id"`
+	Text    string            `json:"text"`
+	Profile *EffectiveProfile `json:"profile,omitempty"` // V0.8, as in SessionStartBody
 }
 
 type EmptyBody struct{}

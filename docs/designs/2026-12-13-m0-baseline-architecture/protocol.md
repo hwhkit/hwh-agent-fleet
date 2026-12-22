@@ -129,8 +129,8 @@ sequenceDiagram
 
 | `kind` | `body` | 节点处理 |
 |---|---|---|
-| `session.start` | `{agent_kind, project{id,vcs_remote,path?}, workdir_mode(in_place\|worktree), turn_id, instruction, autonomy, native_resume_id?, env_allow[]}` | 校验 policy → 启动 runner → 首回合 |
-| `session.send` | `{turn_id, text}` | 追加指令：会话须为 `idle`/`awaiting_input`/`failed`；同一会话同时最多一个未完成回合（Hub 侧先行拦截，见 §5.1） |
+| `session.start` | `{agent_kind, project{id,vcs_remote,path?}, workdir_mode(in_place\|worktree), turn_id, instruction, autonomy, native_resume_id?, env_allow[], profile?}` | 校验 policy → 启动 runner → 首回合。`profile`（V0.8，能力 `cmd.profile`）是 Hub 合并后的生效配置档 `{sources[], sha256, body{model, instructions, mcp_servers, env, plugins, isolate_user_config}}`；daemon 先按 `env_deny` 过滤 `env` |
+| `session.send` | `{turn_id, text, profile?}` | 追加指令：会话须为 `idle`/`awaiting_input`/`failed`；同一会话同时最多一个未完成回合（Hub 侧先行拦截，见 §5.1） |
 | `session.interrupt` | `{}` | 中断当前回合 → `idle(outcome=interrupted)` |
 | `session.stop` | `{}` | 结束会话并释放 runner → `stopped` |
 | `session.resume` | `{}` | 对 `lost` 会话用原生 resume 重新拉起 |

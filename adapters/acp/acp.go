@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -175,7 +176,7 @@ func (a *Adapter) Close() error {
 func (a *Adapter) ensureAgent(spec adapters.TurnSpec) (*agentProc, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if p := a.agent; p != nil && !p.dead() && p.cwd == spec.Workdir && p.autonomy == spec.Autonomy {
+	if p := a.agent; p != nil && !p.dead() && p.cwd == spec.Workdir && p.autonomy == spec.Autonomy && p.profileSHA == adapters.ProfileSHA(spec) {
 		return p, nil
 	}
 	if a.agent != nil {
@@ -196,7 +197,7 @@ func (a *Adapter) ensureAgent(spec adapters.TurnSpec) (*agentProc, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.autonomy = spec.Autonomy
+	p.autonomy, p.profileSHA = spec.Autonomy, adapters.ProfileSHA(spec)
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 	if p.init, err = p.initialize(ctx); err != nil {
@@ -219,8 +220,13 @@ func (a *Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adap
 	}
 	t := &turn{ctx: ctx, spec: spec, sink: sink, tools: map[string]*toolState{}, agentName: a.name()}
 	t.gate = adapters.NewGate(ctx, sink, spec.TurnID, 0, ctl) // ACP agents wait in-process: never suspend
-	if err := p.ensureSession(ctx, spec, t); err != nil {
+	created, err := p.ensureSession(ctx, spec, t)
+	if err != nil {
 		return fail(err)
+	}
+	prompt := spec.Prompt
+	if created { // a fresh ACP session: the profile's instructions open it (V0.8)
+		prompt = adapters.WithInstructions(spec.Profile, prompt)
 	}
 	res.NativeSessionID = p.session()
 	p.setTurn(t)
@@ -242,7 +248,7 @@ func (a *Adapter) RunTurn(ctx context.Context, spec adapters.TurnSpec, sink adap
 
 	var pr PromptResponse
 	err = p.conn.Call(ctx, MethodSessionPrompt, PromptRequest{SessionID: p.session(),
-		Prompt: []ContentBlock{{Type: "text", Text: spec.Prompt}}}, &pr)
+		Prompt: []ContentBlock{{Type: "text", Text: prompt}}}, &pr)
 	t.flush()
 	if err == nil && pr.Usage != nil {
 		res.Usage = &proto.Usage{InputTokens: pr.Usage.InputTokens, OutputTokens: pr.Usage.OutputTokens}
@@ -292,13 +298,14 @@ func (a *Adapter) describe(err error) string {
 // ---------------------------------------------------------------- process
 
 type agentProc struct {
-	cmd      *exec.Cmd
-	exited   chan struct{}
-	conn     *Conn
-	stderr   *tailBuffer
-	cwd      string
-	autonomy proto.Autonomy
-	init     InitializeResponse
+	cmd        *exec.Cmd
+	exited     chan struct{}
+	conn       *Conn
+	stderr     *tailBuffer
+	cwd        string
+	autonomy   proto.Autonomy
+	profileSHA string // env and MCP servers are fixed at start: a new profile restarts
+	init       InitializeResponse
 
 	mu        sync.Mutex
 	sessionID string
@@ -377,15 +384,17 @@ func (p *agentProc) setTurn(t *turn) {
 }
 
 // ensureSession opens the turn's ACP session: new on the first turn, the
-// live one on follow-ups, session/load after the runner restarted.
-func (p *agentProc) ensureSession(ctx context.Context, spec adapters.TurnSpec, t *turn) error {
+// live one on follow-ups, session/load after the runner restarted. created
+// reports a brand-new session (the agent knows nothing of this task yet).
+func (p *agentProc) ensureSession(ctx context.Context, spec adapters.TurnSpec, t *turn) (created bool, err error) {
 	want := spec.NativeSessionID
 	p.mu.Lock()
 	cur := p.sessionID
 	p.mu.Unlock()
 	if want != "" && cur == want {
-		return nil
+		return false, nil
 	}
+	mcps := mcpServers(spec.Profile)
 	var modes *SessionModes
 	switch {
 	case want != "" && p.init.AgentCapabilities.LoadSession:
@@ -393,23 +402,24 @@ func (p *agentProc) ensureSession(ctx context.Context, spec adapters.TurnSpec, t
 		p.replaying = true
 		p.mu.Unlock()
 		var r LoadSessionResponse
-		err := p.conn.Call(ctx, MethodSessionLoad, LoadSessionRequest{SessionID: want, Cwd: spec.Workdir, MCPServers: []any{}}, &r)
+		err := p.conn.Call(ctx, MethodSessionLoad, LoadSessionRequest{SessionID: want, Cwd: spec.Workdir, MCPServers: mcps}, &r)
 		p.mu.Lock()
 		p.replaying = false
 		p.mu.Unlock()
 		if err != nil {
-			return fmt.Errorf("resume session %s: %w", want, err)
+			return false, fmt.Errorf("resume session %s: %w", want, err)
 		}
 		p.setSession(want)
 		modes = r.Modes
 	default:
 		var r NewSessionResponse
-		if err := p.conn.Call(ctx, MethodSessionNew, NewSessionRequest{Cwd: spec.Workdir, MCPServers: []any{}}, &r); err != nil {
-			return err
+		if err := p.conn.Call(ctx, MethodSessionNew, NewSessionRequest{Cwd: spec.Workdir, MCPServers: mcps}, &r); err != nil {
+			return false, err
 		}
 		if r.SessionID == "" {
-			return errors.New("the agent returned no session id")
+			return false, errors.New("the agent returned no session id")
 		}
+		created = true
 		p.setSession(r.SessionID)
 		modes = r.Modes
 		if want != "" {
@@ -426,7 +436,30 @@ func (p *agentProc) ensureSession(ctx context.Context, spec adapters.TurnSpec, t
 			t.emit(proto.RoleSystem, "", fmt.Sprintf("无法切换到模式 %s：%v", m, err))
 		}
 	}
-	return nil
+	return created, nil
+}
+
+// mcpServers renders the profile's MCP servers as ACP stdio servers.
+func mcpServers(p *proto.EffectiveProfile) []any {
+	out := []any{}
+	for _, name := range adapters.MCPServerNames(p) {
+		s := p.Body.MCPServers[name]
+		env := []EnvVariable{}
+		keys := make([]string, 0, len(s.Env))
+		for k := range s.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			env = append(env, EnvVariable{Name: k, Value: s.Env[k]})
+		}
+		args := s.Args
+		if args == nil {
+			args = []string{}
+		}
+		out = append(out, StdioMCPServer{Name: name, Command: s.Command, Args: args, Env: env})
+	}
+	return out
 }
 
 func (p *agentProc) session() string {

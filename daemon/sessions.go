@@ -189,7 +189,7 @@ func (m *SessionManager) start(cmd proto.CommandPayload, b *proto.SessionStartBo
 		fail(err)
 		return
 	}
-	if err := runner.WriteJSONAtomic(filepath.Join(dir, runner.TurnFile), runner.Turn{TurnID: b.TurnID, Text: b.Instruction}); err != nil {
+	if err := runner.WriteJSONAtomic(filepath.Join(dir, runner.TurnFile), runner.Turn{TurnID: b.TurnID, Text: b.Instruction, Profile: d.policy.FilterProfile(b.Profile)}); err != nil {
 		fail(err)
 		return
 	}
@@ -213,7 +213,7 @@ func (m *SessionManager) send(cmd proto.CommandPayload, b *proto.SessionSendBody
 		return
 	}
 	if m.alive(id) {
-		r, err := m.ctl(id, runner.ControlRequest{Op: runner.OpSend, TurnID: b.TurnID, Text: b.Text})
+		r, err := m.ctl(id, runner.ControlRequest{Op: runner.OpSend, TurnID: b.TurnID, Text: b.Text, Profile: m.d.policy.FilterProfile(b.Profile)})
 		switch {
 		case err == nil && r.OK:
 			done()
@@ -235,7 +235,7 @@ func (m *SessionManager) send(cmd proto.CommandPayload, b *proto.SessionSendBody
 		reject(proto.ErrInvalidTransition, "session is %s; cannot accept a follow-up", meta.State)
 		return
 	}
-	if err := runner.WriteJSONAtomic(filepath.Join(m.dir(id), runner.TurnFile), runner.Turn{TurnID: b.TurnID, Text: b.Text}); err != nil {
+	if err := runner.WriteJSONAtomic(filepath.Join(m.dir(id), runner.TurnFile), runner.Turn{TurnID: b.TurnID, Text: b.Text, Profile: m.d.policy.FilterProfile(b.Profile)}); err != nil {
 		reject(proto.ErrInternal, "%v", err)
 		return
 	}
@@ -284,7 +284,7 @@ func (m *SessionManager) resume(cmd proto.CommandPayload, reject func(proto.Erro
 		reject(proto.ErrInvalidTransition, "only lost sessions can be resumed (session is %s)", meta.State)
 		return
 	}
-	turn := runner.Turn{TurnID: proto.NewID(proto.PrefixTurn), Text: runner.ResumePrompt}
+	turn := runner.Turn{TurnID: proto.NewID(proto.PrefixTurn), Text: runner.ResumePrompt, KeepProfile: true}
 	if err := runner.WriteJSONAtomic(filepath.Join(m.dir(id), runner.TurnFile), turn); err != nil {
 		reject(proto.ErrInternal, "%v", err)
 		return

@@ -86,6 +86,22 @@ func envDenied(name string, deny []string) bool {
 	return false
 }
 
+// FilterProfile drops profile environment variables that env_deny forbids:
+// a hub-side profile cannot hand agents what the node keeps from them.
+func (p Policy) FilterProfile(ep *proto.EffectiveProfile) *proto.EffectiveProfile {
+	if ep == nil || len(ep.Body.Env) == 0 {
+		return ep
+	}
+	out := *ep
+	out.Body.Env = map[string]string{}
+	for k, v := range ep.Body.Env {
+		if len(p.FilterEnv([]string{k + "=" + v})) == 1 {
+			out.Body.Env[k] = v
+		}
+	}
+	return &out
+}
+
 // PathAllowed reports whether dir is under one of the allowed roots.
 func (p Policy) PathAllowed(dir string) bool {
 	if len(p.AllowedProjectRoots) == 0 {
