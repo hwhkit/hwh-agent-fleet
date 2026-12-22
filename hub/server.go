@@ -25,6 +25,9 @@ type Config struct {
 
 	RetainDays      int // archived events older than this are pruned (0 = keep)
 	EnrollPerMinute int // per source IP; 0 = default 10
+	// RecordTerminals keeps an asciicast of every remote shell for
+	// proto.TermRetentionDays (V0.8 design §5.4).
+	RecordTerminals bool
 }
 
 type Server struct {
@@ -43,6 +46,7 @@ type Server struct {
 	challenges *challenges
 	handshakes chan struct{}  // bounds concurrent unauthenticated node handshakes
 	conns      sync.WaitGroup // live node connection handlers
+	terms      termState      // V0.8 remote terminals and login wizards
 }
 
 func New(cfg Config, st *store.SQLite, log *slog.Logger) *Server {
@@ -154,6 +158,12 @@ func (s *Server) routes() {
 	api("GET /v1/api/profiles", s.handleListProfiles)
 	api("POST /v1/api/profiles", s.idempotent(s.handleCreateProfile))
 	api("PATCH /v1/api/profiles/{id}", s.handleUpdateProfile)
+	api("GET /v1/api/whoami", s.handleWhoAmI)
+	api("POST /v1/api/step-up", s.handleStepUp)
+	api("POST /v1/api/nodes/{id}/terminals", s.handleOpenTerminal)
+	api("GET /v1/api/terminals", s.handleListTerminals)
+	api("GET /v1/api/terminals/{id}/cast", s.handleTerminalCast)
+	s.mux.HandleFunc("GET /v1/api/terminals/{id}/ws", s.handleTerminalWS) // single-use ticket from the open call
 	api("GET /v1/api/projects", s.handleListProjects)
 	api("POST /v1/api/projects", s.idempotent(s.handleCreateProject))
 	api("POST /v1/api/projects/{id}/locations", s.handleAddLocation)

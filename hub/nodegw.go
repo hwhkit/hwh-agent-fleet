@@ -98,6 +98,7 @@ func (s *Server) handleNodeConnect(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("node connected", "node", nc.nodeID, "daemon", auth.DaemonVersion, "last_cseq", auth.LastCseq)
 
 	err = nc.run(ctx)
+	s.closeNodeTerminals(nc.nodeID)
 	if s.unregister(nc) {
 		if perr := s.store.SetPresence(context.Background(), nc.nodeID, proto.PresenceOffline); perr != nil {
 			s.log.Error("set offline", "node", nc.nodeID, "err", perr)
@@ -227,6 +228,8 @@ func (nc *nodeConn) readLoop(ctx context.Context) error {
 			if err := nc.send(ctx, proto.MsgPong, 0, 0, nil); err != nil {
 				return err
 			}
+		case proto.MsgTermData, proto.MsgTermClose:
+			nc.s.termFromNode(nc, env) // V0.8 terminals: best effort, never fails the link
 		case proto.MsgAck, proto.MsgPong:
 		default:
 			// unknown / not-yet-supported types are ignored by design

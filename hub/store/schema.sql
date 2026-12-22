@@ -206,3 +206,13 @@ CREATE TABLE IF NOT EXISTS profile_assignments (
   PRIMARY KEY (profile_id, scope, scope_id)
 );
 CREATE INDEX IF NOT EXISTS profile_assignments_by_scope ON profile_assignments(scope, scope_id);
+
+-- V0.8 remote terminal and login wizard sessions (design §5.4). recording is an
+-- asciicast v2 recording of a shell's output; login wizards are not
+-- recorded (their output carries login links). Kept 30 days.
+CREATE TABLE IF NOT EXISTS terminal_sessions (
+  id TEXT PRIMARY KEY, node_id TEXT NOT NULL, operator TEXT NOT NULL, kind TEXT NOT NULL,
+  agent_kind TEXT NOT NULL DEFAULT '', started_at TEXT NOT NULL, ended_at TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '', exit_code INTEGER, recording TEXT
+);
+CREATE INDEX IF NOT EXISTS terminal_sessions_by_node ON terminal_sessions(node_id, started_at);

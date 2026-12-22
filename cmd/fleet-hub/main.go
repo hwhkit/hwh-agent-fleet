@@ -51,6 +51,7 @@ func main() {
 	flag.StringVar(&cfg.DBPath, "db", "fleet-hub.db", "SQLite database path")
 	flag.IntVar(&cfg.HeartbeatSec, "heartbeat", 20, "node heartbeat interval in seconds")
 	flag.IntVar(&cfg.RetainDays, "retain-days", 90, "delete archived node events older than this many days (0 = keep forever)")
+	flag.BoolVar(&cfg.RecordTerminals, "record-terminals", true, "record remote shell output (asciicast, kept 30 days)")
 	flag.IntVar(&cfg.EnrollPerMinute, "enroll-rate", 10, "max enroll attempts per source IP per minute")
 	adminToken := flag.String("admin-token", os.Getenv("FLEET_ADMIN_TOKEN"), "operator API token to register (env FLEET_ADMIN_TOKEN)")
 	noGUI := flag.Bool("no-gui", false, "do not serve the web console")

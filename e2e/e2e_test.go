@@ -3,8 +3,10 @@
 package e2e
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,6 +49,9 @@ func TestMain(m *testing.M) {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "cli-fake" { // V0.8: a one-shot CLI agent
 		os.Exit(clitest.Main(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "login-fake" { // V0.8: an agent's interactive login, run in a PTY
+		os.Exit(loginFake())
 	}
 	os.Setenv("AGENT_FLEET_FAKE", "1")
 	os.Setenv("AGENT_FLEET_RUNNER_IDLE", "3s")
@@ -173,7 +178,7 @@ func TestEndToEnd(t *testing.T) {
 	var h http.Handler
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.ServeHTTP(w, r) }))
 	defer ts.Close()
-	srv := hub.New(hub.Config{PublicURL: ts.URL, HeartbeatSec: 5}, st, log)
+	srv := hub.New(hub.Config{PublicURL: ts.URL, HeartbeatSec: 5, RecordTerminals: true}, st, log)
 	h = srv.Handler()
 	e := &env{t: t, url: ts.URL, root: root, log: log}
 
@@ -341,6 +346,7 @@ func TestEndToEnd(t *testing.T) {
 	checkACP(t, e, nodeView, reqFor("please approve the deploy"))
 	checkPiAndCLI(t, e, nodeView, reqFor)
 	checkProfiles(t, e, grp.ID, proj.ID, reqFor)
+	checkTerminals(t, e, cfg.NodeID, reqFor("refresh the inventory"))
 
 	// 3. Follow-up turn on the same native session. The agent was logged in
 	// meanwhile; the end of the turn re-detects agents (V0.7.1), so the
@@ -583,7 +589,7 @@ func TestEndToEnd(t *testing.T) {
 
 	var es proto.EmergencyState
 	e.do("POST", "/v1/api/emergency-stop", proto.EmergencyStopRequest{Engaged: true, Reason: "drill"}, &es)
-	if !es.Engaged || es.Stopped != 7 { // s1, s3, the fake_auto, ACP, pi, CLI and profile sessions are idle
+	if !es.Engaged || es.Stopped != 8 { // s1, s3, the fake_auto, ACP, pi, CLI, profile and terminal-step sessions are idle
 		t.Fatalf("emergency: %+v", es)
 	}
 	e.waitState(s1.ID, proto.SessionStopped)
@@ -848,6 +854,154 @@ func checkProfiles(t *testing.T, e *env, groupID, projectID string, req func(str
 	e.do("PATCH", "/v1/api/projects/"+projectID, proto.UpdateProjectRequest{Instructions: &empty}, &proto.Project{})
 	archived := true
 	e.do("PATCH", "/v1/api/profiles/"+prof.ID, proto.UpdateProfileRequest{Archived: &archived}, &proto.AgentProfile{})
+}
+
+// loginFake is an agent login command: it shows a link, asks for the code
+// the browser login would give, and records success in a file.
+func loginFake() int {
+	fmt.Println("Open this link to log in: https://login.example.test/auth?state=abc")
+	fmt.Print("Paste the code here: ")
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	if strings.TrimSpace(line) != "XYZ-123" {
+		fmt.Println("wrong code")
+		return 2
+	}
+	if err := os.WriteFile(os.Getenv("AGENT_FLEET_FAKE_LOGIN_FILE"), []byte("ok"), 0o600); err != nil {
+		return 3
+	}
+	fmt.Println("Logged in.")
+	return 0
+}
+
+// checkTerminals covers V0.8 round 5: a machine without allow_terminal
+// refuses a shell; a terminal needs a fresh second login; the login wizard
+// runs the agent's own login command in a PTY on the node, the operator
+// types the code through the console's WebSocket, and the console then
+// sees the agent logged in.
+func checkTerminals(t *testing.T, e *env, nodeID string, req func(proto.AgentKind, proto.Autonomy) proto.CreateDispatchRequest) {
+	t.Helper()
+	var n proto.Node
+	e.do("GET", "/v1/api/nodes/"+nodeID, nil, &n)
+	if hasCapability(n.Capabilities, proto.CapTermAttach) || !hasCapability(n.Capabilities, proto.CapAgentLogin) {
+		t.Fatalf("capabilities: %v", n.Capabilities)
+	}
+	if code, apiErr := e.doError("POST", "/v1/api/nodes/"+nodeID+"/terminals", proto.OpenTerminalRequest{Kind: proto.TermShell}); code != http.StatusForbidden ||
+		!strings.Contains(apiErr.Message, "allow_terminal") {
+		t.Fatalf("shell without allow_terminal: %d %+v", code, apiErr)
+	}
+	if code, apiErr := e.doError("POST", "/v1/api/nodes/"+nodeID+"/terminals", proto.OpenTerminalRequest{Kind: proto.TermLogin, AgentKind: fake.Kind}); code != http.StatusForbidden ||
+		apiErr.Details["reason"] != "step_up_required" {
+		t.Fatalf("login without step-up: %d %+v", code, apiErr)
+	}
+	if code, _ := e.doError("POST", "/v1/api/step-up", proto.StepUpRequest{Token: "wrong"}); code != http.StatusForbidden {
+		t.Fatalf("step-up with a wrong token: %d", code)
+	}
+	var su proto.StepUpResponse
+	e.do("POST", "/v1/api/step-up", proto.StepUpRequest{Token: token}, &su)
+	if time.Until(su.ValidUntil) < 4*time.Minute {
+		t.Fatalf("step-up: %+v", su)
+	}
+
+	// The fake agent gets a login command and reports itself logged out.
+	exe, _ := os.Executable()
+	loginFile := filepath.Join(e.root, "fake-login.ok")
+	os.Setenv("AGENT_FLEET_FAKE_LOGIN", exe)
+	os.Setenv("AGENT_FLEET_FAKE_LOGIN_FILE", loginFile)
+	defer os.Unsetenv("AGENT_FLEET_FAKE_LOGIN")
+	var resp proto.CreateDispatchResponse
+	e.do("POST", "/v1/api/dispatches", req(fake.Kind, proto.AutonomyFullAuto), &resp)
+	e.waitState(resp.Sessions[0].ID, proto.SessionIdle) // the end of the turn re-detects agents
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		e.do("GET", "/v1/api/nodes/"+nodeID, nil, &n)
+		if a, _ := proto.FindAgent(n.Agents, fake.Kind); a.Path == exe {
+			if a.LoggedIn == nil || *a.LoggedIn {
+				t.Fatalf("fake agent before login: %+v", a)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the node never re-detected the fake agent's login command")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	var open proto.OpenTerminalResponse
+	e.do("POST", "/v1/api/nodes/"+nodeID+"/terminals", proto.OpenTerminalRequest{Kind: proto.TermLogin, AgentKind: fake.Kind, Cols: 100, Rows: 30}, &open)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(e.url, "http") + "/v1/api/terminals/" + open.TermID + "/ws?ticket=" + url.QueryEscape(open.Ticket)
+	c, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.CloseNow()
+	if _, _, err := websocket.Dial(ctx, wsURL, nil); err == nil {
+		t.Fatal("a terminal ticket must be single use")
+	}
+	type msg struct {
+		Type     string `json:"type"`
+		Data     string `json:"data"`
+		Reason   string `json:"reason"`
+		ExitCode *int   `json:"exit_code"`
+	}
+	var screen strings.Builder
+	typed := false
+	for {
+		_, b, err := c.Read(ctx)
+		if err != nil {
+			t.Fatalf("terminal ended early: %v\nscreen: %q", err, screen.String())
+		}
+		var m msg
+		_ = json.Unmarshal(b, &m)
+		if m.Type == "output" {
+			raw, _ := base64.StdEncoding.DecodeString(m.Data)
+			screen.Write(raw)
+		}
+		if !typed && strings.Contains(screen.String(), "Paste the code here") {
+			typed = true
+			in, _ := json.Marshal(map[string]string{"type": "input", "data": "XYZ-123\r"})
+			if err := c.Write(ctx, websocket.MessageText, in); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if m.Type == "closed" {
+			if m.ExitCode == nil || *m.ExitCode != 0 || !strings.Contains(screen.String(), "login.example.test") {
+				t.Fatalf("login wizard: %+v\nscreen: %q", m, screen.String())
+			}
+			break
+		}
+	}
+	e.waitAgentLogin(nodeID, true)
+	var runs []proto.TerminalSession
+	e.do("GET", "/v1/api/terminals?node="+nodeID, nil, &runs)
+	if len(runs) != 1 || runs[0].Kind != proto.TermLogin || runs[0].Recorded || runs[0].ExitCode == nil || *runs[0].ExitCode != 0 {
+		t.Fatalf("terminal history (login wizards are not recorded): %+v", runs)
+	}
+}
+
+func hasCapability(caps []proto.Capability, c proto.Capability) bool {
+	for _, x := range caps {
+		if x == c {
+			return true
+		}
+	}
+	return false
+}
+
+// waitAgentLogin waits until the node reports the fake agent's login state.
+func (e *env) waitAgentLogin(nodeID string, want bool) {
+	e.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		var n proto.Node
+		e.do("GET", "/v1/api/nodes/"+nodeID, nil, &n)
+		if a, _ := proto.FindAgent(n.Agents, fake.Kind); a.LoggedIn != nil && *a.LoggedIn == want {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	e.t.Fatalf("node %s never reported the fake agent logged_in=%v", nodeID, want)
 }
 
 // doError sends a request expected to fail and returns the status and error.

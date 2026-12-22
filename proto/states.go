@@ -271,8 +271,31 @@ var UpgradeMachine = NewMachine("DaemonUpgrade",
 		{UpgradeFailed, UpgradeIdle, "done"},
 	})
 
+// ---------------------------------------------------------------------------
+// Terminal (V0.8 design §5.4): the remote terminal and the login wizard
+// ---------------------------------------------------------------------------
+
+type TerminalState string
+
+const (
+	TermOpening TerminalState = "opening"
+	TermOpen    TerminalState = "open"
+	TermClosed  TerminalState = "closed"
+)
+
+var TerminalMachine = NewMachine("Terminal",
+	"A remote shell or an agent's login command in a PTY on a node. Best effort: it lives only while both the console and the node are connected; the close reason and exit code say how it ended (for a login: exit 0 = logged in).",
+	[]TerminalState{TermOpening, TermOpen, TermClosed},
+	[]TerminalState{TermOpening},
+	[]TerminalState{TermClosed},
+	[]Transition[TerminalState]{
+		{TermOpening, TermOpen, "node started the PTY"},
+		{TermOpening, TermClosed, "refused by policy / failed to start / node offline"},
+		{TermOpen, TermClosed, "program exited / operator closed / idle 15 min / disconnected / login timeout"},
+	})
+
 // AllMachines lists every machine for doc generation and tests.
 func AllMachines() []Diagram {
 	return []Diagram{SessionMachine, CommandMachine, ApprovalMachine, NodeAdminMachine,
-		ConnMachine, EnrollTokenMachine, UpgradeMachine}
+		ConnMachine, EnrollTokenMachine, UpgradeMachine, TerminalMachine}
 }

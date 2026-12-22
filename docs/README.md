@@ -205,6 +205,7 @@ git push origin release/v0.1 v0.1.1
 | `feat/v0.8-acp-driver` | 工作分支 | `active` | V0.8 | 基于第 1 轮：第 2 轮，ACP 通用驱动 |
 | `feat/v0.8-pi-and-cli` | 工作分支 | `active` | V0.8 | 基于第 2 轮：第 3 轮，pi 原生驱动与命令行模板驱动 |
 | `feat/v0.8-profiles` | 工作分支 | `active` | V0.8 | 基于第 3 轮：第 4 轮，配置档与项目 / 目标说明 |
+| `feat/v0.8-login-terminal` | 工作分支 | `active` | V0.8 | 基于第 4 轮：第 5 轮，登录向导与远程终端 |
 
 ---
 
@@ -236,7 +237,7 @@ git push origin release/v0.1 v0.1.1
 
 ### 2026-12-22
 - **设计（Designs）**
-  - [`designs/2026-12-22-v0.8-agent-integration-and-remote-env/`](designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md)：接入 pi、Gemini CLI、OpenCode、Aider 等更多智能体（原生 / ACP / 命令行模板三档驱动），以及在桌面端管理远端智能体环境（配置档、凭据、登录向导、远程终端、交接）。按推荐默认值开工，第 1 轮（`feat/v0.8-agent-registry`）、第 2 轮（`feat/v0.8-acp-driver`，OpenCode 实测通过）、第 3 轮（`feat/v0.8-pi-and-cli`）、第 4 轮（`feat/v0.8-profiles`）已完成。
+  - [`designs/2026-12-22-v0.8-agent-integration-and-remote-env/`](designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md)：接入 pi、Gemini CLI、OpenCode、Aider 等更多智能体（原生 / ACP / 命令行模板三档驱动），以及在桌面端管理远端智能体环境（配置档、凭据、登录向导、远程终端、交接）。按推荐默认值开工，第 1 轮（`feat/v0.8-agent-registry`）、第 2 轮（`feat/v0.8-acp-driver`，OpenCode 实测通过）、第 3 轮（`feat/v0.8-pi-and-cli`）、第 4 轮（`feat/v0.8-profiles`）、第 5 轮（`feat/v0.8-login-terminal`）已完成。
 
 ### 2026-12-13
 - **想法（Ideas）**

@@ -28,13 +28,16 @@ type Config struct {
 
 // Policy is policy.json: local hard limits the hub cannot override (ADR D8).
 type Policy struct {
-	AllowedProjectRoots []string                              `json:"allowed_project_roots"` // empty = any existing directory
-	AllowedAgents       []proto.AgentKind                     `json:"allowed_agents"`        // empty = all detected
-	MaxAutonomy         proto.Autonomy                        `json:"max_autonomy"`          // default full_auto
-	AllowTerminal       bool                                  `json:"allow_terminal"`
-	MaxConcurrent       int                                   `json:"max_concurrent_sessions"` // 0 = unlimited
-	AgentOptions        map[proto.AgentKind]map[string]string `json:"agent_options,omitempty"` // e.g. claude_code.full_auto_mode
-	ExtraPaths          []string                              `json:"extra_paths,omitempty"`   // prepended to PATH; ~ and $VARS expand
+	AllowedProjectRoots []string          `json:"allowed_project_roots"` // empty = any existing directory
+	AllowedAgents       []proto.AgentKind `json:"allowed_agents"`        // empty = all detected
+	MaxAutonomy         proto.Autonomy    `json:"max_autonomy"`          // default full_auto
+	AllowTerminal       bool              `json:"allow_terminal"`        // V0.8: remote shell from the console (off by default)
+	// AllowAgentLogin (V0.8): the console may run an agent's own login
+	// command in a PTY (the login wizard). nil means allowed.
+	AllowAgentLogin *bool                                 `json:"allow_agent_login,omitempty"`
+	MaxConcurrent   int                                   `json:"max_concurrent_sessions"` // 0 = unlimited
+	AgentOptions    map[proto.AgentKind]map[string]string `json:"agent_options,omitempty"` // e.g. claude_code.full_auto_mode
+	ExtraPaths      []string                              `json:"extra_paths,omitempty"`   // prepended to PATH; ~ and $VARS expand
 	// EnvDeny lists environment variable names (shell globs such as "AWS_*"
 	// or "*_SECRET") that runners and agents never inherit from the daemon.
 	// nil means DefaultEnvDeny; an explicit [] disables filtering.
@@ -85,6 +88,9 @@ func envDenied(name string, deny []string) bool {
 	}
 	return false
 }
+
+// AgentLoginAllowed reports whether the login wizard may run here.
+func (p Policy) AgentLoginAllowed() bool { return p.AllowAgentLogin == nil || *p.AllowAgentLogin }
 
 // FilterProfile drops profile environment variables that env_deny forbids:
 // a hub-side profile cannot hand agents what the node keeps from them.

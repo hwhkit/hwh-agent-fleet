@@ -119,5 +119,7 @@ erDiagram
 | `max_concurrent_sessions` | 0 = 不限 | 超出时 `session.start` 返回 `rejected(policy_denied)` |
 | `extra_paths` | — | 追加到 `PATH` 最前面的目录（支持 `~` 与 `$VAR`）。后台服务拿不到登录 shell 的 `PATH`，用它让 daemon 找到 `~/.local/bin`、nvm、Homebrew 下的 Agent CLI |
 | `env_deny` | `["FLEET_ADMIN_TOKEN", "AGENT_FLEET_ENROLL_TOKEN"]` | runner 与 Agent 不继承的环境变量名，支持 `AWS_*`、`*_SECRET` 这类通配（Windows 不区分大小写）；显式写 `[]` 关闭过滤 |
+| `allow_terminal` | `false` | V0.8：控制台可打开这台机器的远程终端（daemon 运行用户的完整权限，不限目录） |
+| `allow_agent_login` | `true` | V0.8：控制台可在 PTY 里运行智能体自己的登录命令（登录向导） |
 | `agents` | 空 | V0.8：用已注册驱动定义更多智能体（`AgentSpec`，见 adapters.md）；只有本地策略能写命令行。`gated_env` / `full_auto_env` 按自治档位给智能体加环境变量；`cli` 驱动用 `cli`（`first` / `resume` / `prompt_via` / `non_repo` / `login_required`） |
 | `agent_options` | — | 按 Agent 传递参数，例如 `{"claude_code": {"full_auto_mode": "acceptEdits", "allowed_tools": "Read,Grep"}}` |解析在 Hub 派发时完成，节点在接受时再次封顶校验。

@@ -96,7 +96,7 @@ sequenceDiagram
 | **可靠事件流** | `evt` | Node→Hub | at-least-once，按 `seq` 有序，Hub 按 `event_id` 幂等 |
 | 纯确认 | `ack` | 双向 | 无载荷，只携带 `ack` 字段（无数据可捎带时使用） |
 | RPC | `rpc.req` `rpc.res` | Hub→Node 请求 | 仅在线可用，有超时，不排队 |
-| 实时流 | `term.open` `term.data` `term.input` `term.resize` `term.close` `metrics` | 双向 | 尽力而为，不落库 |
+| 实时流 | `term.open` `term.data` `term.input` `term.resize` `term.close` `term.ack` `metrics` | 双向 | 尽力而为，不落库。V0.8 终端（能力 `term.attach` = 远程 shell，`term.login` = 登录向导）：Hub 发 `term.open{term_id, kind: shell\|login, agent_kind?, cols, rows, operator}`；节点先回一条空的 `term.data` 表示已启动，之后 `term.data{term_id, data(base64)}` 每块不超过 32 KiB，未被 `term.ack{term_id, bytes}` 确认的输出不超过 256 KiB（Hub 在浏览器收下后才确认，端到端流控）；`term.input` / `term.resize` 由 Hub 发出；任一方 `term.close{term_id, reason, exit_code?, opened}` 结束。状态机见 `TerminalMachine` |
 
 ### 4.2 可靠流规则（核心）
 
@@ -241,3 +241,14 @@ sequenceDiagram
 3. daemon 本地生成 Ed25519 密钥 → `POST /v1/enroll {token, public_key, hostname, os, arch, daemon_version}` → `{node_id, hub_url, heartbeat_sec}`。该接口按来源 IP 限流（默认每分钟 10 次，`fleet-hub -enroll-rate`），超出返回 `429 rate_limited` 与 `Retry-After`。
 4. 写入 `daemon.json` 与 `node.key` → 安装用户态自启动 → 首次连接。
 5. 令牌一次性；Hub 只保存其 SHA-256。
+
+## V0.8 终端与登录向导 API（设计 §5.3–5.4）
+
+| 接口 | 说明 |
+|---|---|
+| `GET /v1/api/whoami` | `{actor, kind: user\|token, username?}`，控制台据此决定二次验证要密码还是令牌 |
+| `POST /v1/api/step-up` | 二次验证：控制台账号用 `POST /v1/api/login/challenge` 的质询交 SCRAM 证明 `{challenge_id, client_proof}`；操作员令牌会话交 `{token}`。成功后 5 分钟内可打开终端；失败返回 403（不是 401，不会登出） |
+| `POST /v1/api/nodes/{id}/terminals` | `{kind: shell\|login, agent_kind?, cols, rows}` → `{term_id, ticket}`。需要二次验证（否则 403 `details.reason = step_up_required`）、节点在线、节点声明了对应能力（shell 需 `term.attach`，否则 403 并说明 `allow_terminal`）；同一台机器同时只允许一位操作者的终端 |
+| `GET /v1/api/terminals/{id}/ws?ticket=` | WebSocket，票据一次性、60 秒内有效。控制台发 `{type: input\|resize\|close}`，收 `{type: opened\|output(data base64)\|closed(reason, exit_code)}` |
+| `GET /v1/api/terminals?node=` | 终端与登录向导记录（审计用） |
+| `GET /v1/api/terminals/{id}/cast` | shell 的 asciicast v2 录制（保留 30 天；登录向导不录制） |

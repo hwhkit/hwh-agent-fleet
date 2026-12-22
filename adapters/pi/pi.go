@@ -38,6 +38,7 @@ const Driver = "pi"
 
 func init() {
 	adapters.RegisterDriver(Driver, New)
+	// pi has no login subcommand: its interactive mode takes /login.
 	adapters.AddCatalog(adapters.AgentSpec{Kind: "pi", Name: "pi", Driver: Driver, Command: "pi",
 		Version: []string{"--version"}, MaxAutonomy: proto.AutonomyFullAuto})
 }

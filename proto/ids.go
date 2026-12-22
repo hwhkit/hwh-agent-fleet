@@ -21,6 +21,7 @@ const (
 	PrefixCommand      IDPrefix = "cmd"
 	PrefixEvent        IDPrefix = "evt"
 	PrefixApproval     IDPrefix = "apv"
+	PrefixTerminal     IDPrefix = "term" // V0.8
 	PrefixTurn         IDPrefix = "turn"
 	PrefixEnrollToken  IDPrefix = "enr"
 	PrefixAPIToken     IDPrefix = "tok"

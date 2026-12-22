@@ -61,7 +61,17 @@ func (a Adapter) Kind() proto.AgentKind {
 	return Kind
 }
 
-func (Adapter) Info() adapters.Info { return adapters.Info{Name: "Fake"} }
+// Login (tests): with AGENT_FLEET_FAKE_LOGIN set to a program, the fake
+// reports that program as its executable and "login-fake" as its login
+// command; the program marks the fake as logged in by creating the file
+// AGENT_FLEET_FAKE_LOGIN_FILE, which Detect then reports.
+func (Adapter) Info() adapters.Info {
+	info := adapters.Info{Name: "Fake"}
+	if os.Getenv("AGENT_FLEET_FAKE_LOGIN") != "" {
+		info.Login = []string{"login-fake"}
+	}
+	return info
+}
 
 func (a Adapter) Capabilities() adapters.Capabilities {
 	return adapters.Capabilities{Resume: !a.noResume, Interrupt: !a.noInterrupt, Approvals: adapters.ApprovalsNative,
@@ -79,6 +89,14 @@ func (a Adapter) Detect(context.Context) (*proto.AgentInstall, error) {
 	if v := os.Getenv("AGENT_FLEET_FAKE_LOGGED_IN"); v != "" {
 		in := v == "1"
 		inst.LoggedIn = &in
+	}
+	if p := os.Getenv("AGENT_FLEET_FAKE_LOGIN"); p != "" && a.kind == "" {
+		inst.Path = p // the login wizard runs "<p> login-fake"
+		if f := os.Getenv("AGENT_FLEET_FAKE_LOGIN_FILE"); f != "" {
+			_, err := os.Stat(f)
+			in := err == nil
+			inst.LoggedIn = &in
+		}
 	}
 	return inst, nil
 }

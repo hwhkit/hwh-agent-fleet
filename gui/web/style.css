@@ -607,3 +607,30 @@ button.link.small { font-size: 13px; white-space: nowrap; }
 .shortcuts dt { white-space: nowrap; color: var(--text-2); } .shortcuts dd { margin: 0; }
 kbd { font: 600 11px var(--mono); padding: 1px 6px; border-radius: 5px; background: var(--surface); box-shadow: 0 0 0 0.5px var(--sep), 0 1px 0 var(--sep); }
 @media (prefers-reduced-transparency: reduce) { .shortcuts { background: var(--surface); backdrop-filter: none; } }
+
+/* V0.8 remote terminal and login wizard */
+:root { --term-bg: #16181d; --term-fg: #d6dbe3; }
+dialog.term-dlg { width: min(1040px, 96vw); height: min(720px, 86vh); }
+dialog.term-dlg .sheet-head { gap: 12px; }
+dialog.term-dlg .sheet-head h2 { flex: 1; }
+.term-status { font-size: 12.5px; color: var(--text-2); }
+.term-status.ok { color: var(--green-text); }
+.term-status.error { color: var(--red-text); }
+.term-note { margin: 0 20px 10px; font-size: 12.5px; color: var(--text-2); }
+.term-host { flex: 1; min-height: 0; margin: 0 16px 16px; border-radius: 10px; background: var(--term-bg); position: relative; overflow: hidden; }
+.term { color: var(--term-fg); }
+.term-screen { position: absolute; inset: 0; padding: 6px 8px; overflow-y: auto; white-space: pre; outline: none;
+  font: 13px/1.35 ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace; cursor: text; }
+.term-probe { visibility: hidden; position: absolute; }
+.term-cursor { background: var(--term-fg) !important; color: var(--term-bg) !important; }
+.term-input { position: absolute; left: 8px; bottom: 6px; width: 1px; height: 1em; opacity: 0; border: 0; padding: 0; resize: none; }
+dialog.stepup-dlg { width: min(400px, 92vw); }
+.stepup { padding: 20px; display: grid; gap: 10px; }
+.stepup h3 { margin: 0; }
+.stepup p { margin: 0; font-size: 13px; }
+.stepup .row { justify-content: flex-end; }
+.term-screen a { color: #6cb6ff; text-decoration: underline; }
+.term-links { margin: 0 16px 8px; display: flex; flex-wrap: wrap; gap: 8px; }
+.term-links:empty:not(.reserve) { display: none; }
+.term-links.reserve { min-height: 30px; } /* the login link arriving must not resize the terminal */
+.term-link { font-size: 13px; padding: 6px 10px; border-radius: 8px; background: var(--accent-fill, rgba(0,122,255,.12)); color: var(--accent-text); text-decoration: none; }

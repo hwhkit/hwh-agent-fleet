@@ -402,3 +402,116 @@ func NewEvent(kind EventKind, sessionID, commandID string, body any) (EventPaylo
 	return EventPayload{EventID: NewID(PrefixEvent), Kind: kind, SessionID: sessionID,
 		CommandID: commandID, At: time.Now().UTC(), Body: b}, nil
 }
+
+// ===== Terminals (V0.8 design §5.4; realtime, best effort) =====
+
+type TermKind string
+
+const (
+	TermShell TermKind = "shell" // the node user's shell (capability term.attach)
+	TermLogin TermKind = "login" // an agent's own login command (capability term.login)
+)
+
+// Terminal limits.
+const (
+	TermChunkBytes    = 32 << 10  // largest term.data payload
+	TermWindowBytes   = 256 << 10 // term.data a node may have unacknowledged
+	TermIdleMinutes   = 15        // a shell with no input or output closes
+	TermLoginMinutes  = 10        // a login wizard closes after this
+	TermRetentionDays = 30        // terminal sessions and recordings kept on the hub
+	TermRecordBytes   = 8 << 20   // a recording stops growing here
+	StepUpMinutes     = 5         // a terminal needs a fresh login this recent
+)
+
+// TerminalSession is GET /v1/api/terminals: one terminal or login wizard
+// run, for audit (V0.8). Recorded says a shell's output can be downloaded
+// as asciicast from GET /v1/api/terminals/{id}/cast.
+type TerminalSession struct {
+	ID        string    `json:"id"`
+	NodeID    string    `json:"node_id"`
+	Operator  string    `json:"operator"`
+	Kind      TermKind  `json:"kind"`
+	AgentKind AgentKind `json:"agent_kind,omitempty"`
+	StartedAt time.Time `json:"started_at"`
+	EndedAt   time.Time `json:"ended_at"`
+	Reason    string    `json:"reason,omitempty"`
+	ExitCode  *int      `json:"exit_code,omitempty"`
+	Recorded  bool      `json:"recorded"`
+}
+
+// OpenTerminalRequest is POST /v1/api/nodes/{id}/terminals.
+type OpenTerminalRequest struct {
+	Kind      TermKind  `json:"kind"`
+	AgentKind AgentKind `json:"agent_kind,omitempty"`
+	Cols      int       `json:"cols,omitempty"`
+	Rows      int       `json:"rows,omitempty"`
+}
+
+// OpenTerminalResponse carries a single-use ticket for
+// GET /v1/api/terminals/{id}/ws?ticket=... (60 seconds).
+type OpenTerminalResponse struct {
+	TermID string `json:"term_id"`
+	Ticket string `json:"ticket"`
+}
+
+// StepUpRequest is POST /v1/api/step-up (V0.8): prove the login again
+// before a terminal opens. Console accounts send a SCRAM proof for a
+// challenge from POST /v1/api/login/challenge; operator-token sessions send
+// the token again.
+type StepUpRequest struct {
+	ChallengeID string `json:"challenge_id,omitempty"`
+	ClientProof string `json:"client_proof,omitempty"`
+	Token       string `json:"token,omitempty"`
+}
+
+// WhoAmI is GET /v1/api/whoami (V0.8): how this session logged in, so the
+// console asks for the right proof at step-up.
+type WhoAmI struct {
+	Actor    string `json:"actor"`
+	Kind     string `json:"kind"` // user (console account, password) | token (operator token)
+	Username string `json:"username,omitempty"`
+}
+
+// StepUpResponse says until when a terminal may be opened.
+type StepUpResponse struct {
+	ValidUntil      time.Time `json:"valid_until"`
+	ServerSignature string    `json:"server_signature,omitempty"`
+}
+
+// TermOpenBody is term.open (hub -> node).
+type TermOpenBody struct {
+	TermID    string    `json:"term_id"`
+	Kind      TermKind  `json:"kind"`
+	AgentKind AgentKind `json:"agent_kind,omitempty"` // login
+	Cols      int       `json:"cols"`
+	Rows      int       `json:"rows"`
+	Operator  string    `json:"operator"` // for the node's own log
+}
+
+// TermDataBody is term.data (node -> hub, output) and term.input
+// (hub -> node, keystrokes). Data is base64 in JSON.
+type TermDataBody struct {
+	TermID string `json:"term_id"`
+	Data   []byte `json:"data"`
+}
+
+// TermAckBody is term.ack (hub -> node): Bytes more output may be sent.
+type TermAckBody struct {
+	TermID string `json:"term_id"`
+	Bytes  int    `json:"bytes"`
+}
+
+type TermResizeBody struct {
+	TermID string `json:"term_id"`
+	Cols   int    `json:"cols"`
+	Rows   int    `json:"rows"`
+}
+
+// TermCloseBody is term.close, either way. From the node it carries why the
+// terminal ended; Opened says whether it ever ran.
+type TermCloseBody struct {
+	TermID   string `json:"term_id"`
+	Reason   string `json:"reason,omitempty"`
+	ExitCode *int   `json:"exit_code,omitempty"`
+	Opened   bool   `json:"opened,omitempty"`
+}

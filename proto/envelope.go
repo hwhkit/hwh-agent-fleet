@@ -32,6 +32,7 @@ const (
 	MsgTermInput  MsgType = "term.input"
 	MsgTermResize MsgType = "term.resize"
 	MsgTermClose  MsgType = "term.close"
+	MsgTermAck    MsgType = "term.ack" // V0.8: flow control for term.data
 	MsgMetrics    MsgType = "metrics"
 )
 

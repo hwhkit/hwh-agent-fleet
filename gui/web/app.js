@@ -6,6 +6,8 @@
 // details. No counts in navigation: state is shown with colour dots and
 // pills, and the list itself is the answer to "what is going on".
 
+import { Terminal } from "./term.js";
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -100,7 +102,12 @@ async function api(method, path, body, headers = {}) {
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
   if (r.status === 401) { showLogin("登录已失效，请重新登录"); throw new Error("unauthorized"); }
-  if (!r.ok) throw new Error(data?.error?.message || `HTTP ${r.status}`);
+  if (!r.ok) {
+    const err = new Error(data?.error?.message || `HTTP ${r.status}`);
+    err.code = data?.error?.code;
+    err.details = data?.error?.details || {};
+    throw err;
+  }
   return data;
 }
 
@@ -463,7 +470,7 @@ function fleetHealth() {
     if (n.presence !== "online" && (!last || Date.now() - last > 86400000)) items.push({ n, tone: "error", text: last ? `已离线 ${ago(last)}` : "纳管后从未上线" });
     if (n.presence === "online" && !(n.agents || []).length) items.push({ n, tone: "waiting", text: "没有检测到智能体：需要在这台机器上安装并登录 Claude Code 或 Codex" });
     for (const a of n.agents || []) if (a.logged_in === false)
-      items.push({ n, tone: "error", text: `${agentName(a.kind)} 未登录，派到这台机器的任务会失败：在这台机器上用运行控制端的账户${loginHow(a.kind)}` });
+      items.push({ n, tone: "error", login: a.kind, text: `${agentName(a.kind)} 未登录，派到这台机器的任务会失败：${canLogin(n, a.kind) ? "点「登录」在这里完成" : `在这台机器上用运行控制端的账户${loginHow(a.kind)}`}` });
     if (S.hubVersion && n.daemon_version && ![S.hubVersion, n.daemon_version].some((v) => v.startsWith("dev")) && n.daemon_version !== S.hubVersion)
       items.push({ n, tone: "waiting", text: `控制端版本 ${n.daemon_version}，服务端 ${S.hubVersion}：建议升级控制端` });
     if (n.admin_state === "cordoned") items.push({ n, tone: "", text: "已隔离，不接收新任务" });
@@ -517,12 +524,13 @@ function renderFleet() {
     if (!row) { const r = { ...h, texts: [h.text] }; perNode.set(h.n.id, r); health.push(r); continue; }
     row.texts.push(h.text);
     if (h.fix) row.fix = h.fix;
+    if (h.login) row.login = h.login;
     if (h.tone === "error" || (h.tone === "waiting" && row.tone !== "error")) row.tone = h.tone;
   }
   const open = $("#fleet-health details")?.open ?? health.some((h) => h.tone === "error");
   $("#fleet-health").innerHTML = health.length ? `<details class="health" ${open ? "open" : ""}><summary>${icon("bell")}需要关注 <span class="muted">${health.length} 项</span></summary>
     <ul>${health.map((h) => `<li><span class="sd ${h.tone}"></span>${h.n ? `<button class="link small" data-machine-card="${h.n.id}">${esc(h.n.name)}</button>` : ""}<span>${esc((h.texts || [h.text]).join("；"))}</span>
-      ${h.n ? `${h.fix === "name" ? `<button class="quiet" data-node-rename="${h.n.id}">改名</button>` : ""}<button class="quiet" data-node-labels="${h.n.id}">标签</button>` : ""}</li>`).join("")}</ul></details>` : "";
+      ${h.n ? `${h.login && canLogin(h.n, h.login) ? loginBtn(h.n, h.login) : ""}${h.fix === "name" ? `<button class="quiet" data-node-rename="${h.n.id}">改名</button>` : ""}<button class="quiet" data-node-labels="${h.n.id}">标签</button>` : ""}</li>`).join("")}</ul></details>` : "";
   const q = S.fleet.q.toLowerCase();
   const shown = machines.filter((n) => {
     const st = machineStatus(n);
@@ -1466,7 +1474,11 @@ function renderRail() {
     html += `<section><h3>这台机器</h3><div class="card"><dl class="kv">${rows.map(([k, v, mono]) =>
       `<dt>${k}</dt><dd class="${mono ? "mono" : ""}">${esc(v)}</dd>`).join("")}
       <dt>标签</dt><dd>${Object.entries(n.labels || {}).map(([k, v]) => `<span class="tag">${esc(v ? `${k}:${v}` : k)}</span>`).join(" ") || "—"}</dd></dl></div>
-      <div class="features"><button class="feature" data-node-rename="${n.id}">${icon("edit")}改名</button><button class="feature" data-node-labels="${n.id}">${icon("edit")}编辑标签</button></div></section>`;
+      <div class="features"><button class="feature" data-node-rename="${n.id}">${icon("edit")}改名</button><button class="feature" data-node-labels="${n.id}">${icon("edit")}编辑标签</button>
+        ${(n.agents || []).filter((a) => a.logged_in === false && canLogin(n, a.kind)).map((a) =>
+          `<button class="feature" data-login-node="${n.id}" data-login-agent="${esc(a.kind)}">${icon("play")}登录 ${esc(agentName(a.kind))}</button>`).join("")}
+        ${nodeCan(n, "term.attach") ? `<button class="feature" data-term-node="${n.id}" ${n.presence === "online" ? "" : "disabled title=\"机器离线\""}>${icon("keyboard")}终端</button>` : ""}
+        ${nodeCan(n, "term.attach") || nodeCan(n, "term.login") ? `<button class="feature" data-term-history="${n.id}">${icon("archive")}终端记录</button>` : ""}</div></section>`;
   } else {
     const online = [...S.nodes.values()].filter((n) => n.presence === "online" && n.admin_state !== "revoked");
     html += `<section><h3>在线机器</h3>${online.length
@@ -1955,11 +1967,190 @@ function agentMatrix() {
       <td>${esc(agentName(a.kind))}${agentName(a.kind) !== a.kind ? ` <span class="muted mono">${esc(a.kind)}</span>` : ""}</td>
       <td>${esc(DRIVER_LABEL[a.driver] || a.driver || "—")}</td>
       <td class="mono">${esc(a.version || "")}</td>
-      <td>${a.logged_in === true ? "已登录" : a.logged_in === false ? `<span class="tag warn-tag" title="${esc(loginHow(a.kind))}">未登录</span>` : `<span class="muted">未知</span>`}</td>
+      <td>${a.logged_in === true ? "已登录" : a.logged_in === false ? `<span class="tag warn-tag" title="${esc(loginHow(a.kind))}">未登录</span>${canLogin(n, a.kind) ? " " + loginBtn(n, a.kind) : ""}` : `<span class="muted">未知</span>`}</td>
       ${CAP_COLS.map(([c]) => `<td>${mark(a, c)}</td>`).join("")}
       <td>${autoOnly(a) ? `<span title="${esc(AUTO_ONLY_HINT(a.kind))}">仅全自动</span>` : Array.isArray(a.caps) ? "可审批" : `<span class="muted">—</span>`}</td>
     </tr>`).join("") || `<tr><td colspan="${6 + CAP_COLS.length}" class="muted">还没有机器上报智能体。</td></tr>`}</table>
     <p class="muted" style="margin:0;font-size:12px">由各机器检测上报，约 10 分钟刷新一次，任务结束时也会刷新。不支持的操作在对话里不显示；仅全自动的智能体不能以「关键节点暂停审批」派发。</p>`;
+}
+
+// ---------------------------------------------------------------- terminals
+// Login wizard and remote terminal (V0.8 design §5.3–5.4). Both need a
+// second login within 5 minutes. The login wizard runs only the agent's own
+// login command; the terminal is the machine user's full shell, offered only
+// where the machine's policy.json allows it.
+const nodeCan = (n, cap) => (n?.capabilities || []).includes(cap);
+const canLogin = (n, kind) => n?.presence === "online" && nodeCan(n, "term.login") && !!agentOn(n.id, kind)?.can_login;
+const loginBtn = (n, kind) => `<button class="quiet" data-login-node="${n.id}" data-login-agent="${esc(kind)}">登录</button>`;
+S.stepUpUntil = 0;
+let TERM = null;
+
+// stepUp asks for the password (console account) or the operator token
+// again; resolves true once the hub accepted it.
+async function stepUp(why) {
+  let me = { kind: S.user ? "user" : "token", username: S.user };
+  try { me = await api("GET", "/v1/api/whoami"); } catch { /* fall back to the saved login */ }
+  return new Promise((resolve) => {
+    const dlg = $("#dlg-stepup");
+    const byPassword = me.kind === "user";
+    const user = me.username || S.user;
+    dlg.innerHTML = `<form method="dialog" class="stepup"><h3>再验证一次登录</h3>
+      <p class="muted">${esc(why)}需要在 5 分钟内重新验证身份。</p>
+      ${byPassword ? `<label class="field">${esc(user)} 的密码<input type="password" name="secret" autocomplete="current-password" required></label>`
+        : `<label class="field">操作员令牌<input type="password" name="secret" autocomplete="off" required></label>`}
+      <p class="error" id="stepup-msg"></p>
+      <div class="row"><button type="button" class="quiet" data-stepup-cancel>取消</button><button class="primary" type="submit">验证</button></div></form>`;
+    const done = (ok) => { dlg.close(); resolve(ok); };
+    dlg.querySelector("[data-stepup-cancel]").onclick = () => done(false);
+    dlg.oncancel = () => resolve(false);
+    dlg.querySelector("form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const secret = ev.target.secret.value;
+      const btn = ev.target.querySelector("button[type=submit]");
+      btn.disabled = true;
+      try {
+        let r;
+        if (byPassword) {
+          const p = await scramProof(user, secret);
+          r = await api("POST", "/v1/api/step-up", { challenge_id: p.challenge_id, client_proof: p.client_proof });
+          p.check(r.server_signature);
+        } else {
+          r = await api("POST", "/v1/api/step-up", { token: secret });
+        }
+        S.stepUpUntil = Date.parse(r.valid_until);
+        done(true);
+      } catch (e) {
+        $("#stepup-msg").textContent = e.message;
+        btn.disabled = false;
+      }
+    };
+    dlg.showModal();
+    dlg.querySelector("input").focus();
+  });
+}
+
+async function openTerminal(nodeId, kind, agentKind) {
+  const n = S.nodes.get(nodeId);
+  if (!n) return;
+  if (TERM) { toast("已经开着一个终端窗口"); return; }
+  const what = kind === "login" ? `在 ${n.name} 上登录 ${agentName(agentKind)}` : `打开 ${n.name} 的终端`;
+  if (Date.now() > S.stepUpUntil - 10000 && !(await stepUp(what + "，"))) return;
+  const dlg = $("#dlg-term");
+  dlg.innerHTML = `<div class="sheet-head"><h2>${esc(kind === "login" ? `登录 ${agentName(agentKind)} · ${n.name}` : `终端 · ${n.name}`)}</h2>
+      <span class="term-status" id="term-status">正在连接…</span><button class="quiet" data-action="term-close">关闭</button></div>
+    <p class="term-note">${kind === "login"
+      ? "这里运行的是这台机器上的登录命令。打开它给出的链接，在你自己的浏览器里完成登录；需要验证码时直接粘贴到下面。"
+      : `这是 ${esc(n.name)} 上运行 daemon 的账户的完整权限，不限于某个目录。空闲 15 分钟自动断开；输出会录制并在服务端保留 30 天。`}</p>
+    <div class="term-links ${kind === "login" ? "reserve" : ""}" id="term-links"></div>
+    <div class="term-host" id="term-host"></div>`;
+  dlg.oncancel = (ev) => ev.preventDefault(); // Esc belongs to the terminal
+  dlg.showModal();
+  const status = (s, tone = "") => { const el = $("#term-status"); if (el) { el.textContent = s; el.className = "term-status " + tone; } };
+  const send = (m) => { if (TERM?.ws?.readyState === 1) TERM.ws.send(JSON.stringify(m)); };
+  const term = new Terminal($("#term-host"), { onData: (d) => send({ type: "input", data: d }), onResize: (cols, rows) => send({ type: "resize", cols, rows }) });
+  TERM = { term, nodeId, kind, agentKind };
+  term.fit();
+  let r;
+  try {
+    r = await api("POST", `/v1/api/nodes/${nodeId}/terminals`, { kind, agent_kind: agentKind || undefined, cols: term.cols, rows: term.rows });
+  } catch (e) {
+    if (e.details?.reason === "step_up_required") { S.stepUpUntil = 0; closeTerminal(); return openTerminal(nodeId, kind, agentKind); }
+    status(e.message, "error");
+    return;
+  }
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/v1/api/terminals/${r.term_id}/ws?ticket=${encodeURIComponent(r.ticket)}`);
+  TERM.ws = ws;
+  let ended = false;
+  // The login wizard lifts sign-in links out of the output as buttons.
+  const seen = new Set(), dec = new TextDecoder();
+  let tail = "";
+  const findLinks = (bytes) => {
+    if (kind !== "login") return;
+    tail = (tail + dec.decode(bytes, { stream: true })).replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b\][^\x07]*\x07/g, "").slice(-8192);
+    for (const u of tail.match(/https?:\/\/[^\s"'<>\x1b]+/g) || []) {
+      if (seen.has(u) || u.length < 12) continue;
+      seen.add(u);
+      const a = document.createElement("a");
+      a.href = u; a.target = "_blank"; a.rel = "noopener noreferrer"; a.className = "term-link";
+      a.textContent = "在新标签页打开登录链接 · " + new URL(u).host;
+      $("#term-links")?.appendChild(a);
+    }
+  };
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === "opened") { status("已连接", "ok"); term.focus(); }
+    else if (m.type === "output") { const b = unb64(m.data); term.write(b); findLinks(b); }
+    else if (m.type === "closed") {
+      ended = true;
+      const okLogin = kind === "login" && m.exit_code === 0;
+      status(okLogin ? "登录命令已完成，正在确认登录状态…" : `已结束：${m.reason || ""}`, okLogin ? "ok" : m.exit_code ? "error" : "");
+      if (okLogin) watchLogin(nodeId, agentKind);
+    }
+  };
+  ws.onclose = () => { if (!ended) status("连接已断开", "error"); };
+}
+
+// watchLogin closes the wizard once the machine reports the agent logged in.
+function watchLogin(nodeId, kind) {
+  const started = Date.now();
+  const tick = () => {
+    if (!TERM) return;
+    const a = (S.nodes.get(nodeId)?.agents || []).find((x) => x.kind === kind);
+    if (a?.logged_in) {
+      const el = $("#term-status");
+      if (el) { el.textContent = "已登录 ✓"; el.className = "term-status ok"; }
+      toast(`${agentName(kind)} 已登录`);
+      setTimeout(closeTerminal, 1500);
+      return;
+    }
+    if (Date.now() - started > 60000) {
+      const el = $("#term-status");
+      if (el) { el.textContent = "登录命令已结束，但机器还没报告已登录；可稍后在能力矩阵里确认"; el.className = "term-status"; }
+      return;
+    }
+    setTimeout(tick, 1000);
+  };
+  tick();
+}
+
+function closeTerminal() {
+  if (!TERM) return;
+  try { if (TERM.ws?.readyState === 1) TERM.ws.send(JSON.stringify({ type: "close" })); } catch { /* closing anyway */ }
+  try { TERM.ws?.close(); } catch { /* closing anyway */ }
+  TERM.term.dispose();
+  TERM = null;
+  $("#dlg-term").close();
+}
+
+// terminalHistory lists a machine's terminal and login-wizard runs.
+async function terminalHistory(nodeId) {
+  const n = S.nodes.get(nodeId);
+  const dlg = $("#dlg-term");
+  if (TERM) { toast("先关闭正在使用的终端"); return; }
+  let list = [];
+  try { list = await api("GET", `/v1/api/terminals?node=${encodeURIComponent(nodeId)}`); } catch (e) { toast("读取失败：" + e.message); return; }
+  const who = (a) => esc(String(a).replace(/^operator:(user:)?/, ""));
+  dlg.innerHTML = `<div class="sheet-head"><h2>终端记录 · ${esc(n?.name || nodeId)}</h2><button class="quiet" data-action="term-close">关闭</button></div>
+    <div class="sheet-body"><table><tr><th>开始</th><th>类型</th><th>操作者</th><th>时长</th><th>结束原因</th><th></th></tr>
+    ${list.map((x) => `<tr><td>${esc(new Date(x.started_at).toLocaleString())}</td><td>${x.kind === "login" ? `登录 ${esc(agentName(x.agent_kind))}` : "终端"}</td>
+      <td>${who(x.operator)}</td><td>${Math.max(1, Math.round((new Date(x.ended_at) - new Date(x.started_at)) / 1000))} 秒</td><td>${esc(x.reason || "")}</td>
+      <td>${x.recorded ? `<button class="quiet" data-action="cast" data-id="${esc(x.id)}">下载录制</button>` : `<span class="muted">${x.kind === "login" ? "不录制" : "—"}</span>`}</td></tr>`).join("")
+      || `<tr><td colspan="6" class="muted">还没有记录。</td></tr>`}</table>
+    <p class="muted" style="font-size:12px">录制为 asciicast 格式（可用 asciinema 播放），保留 30 天；登录向导的输出含登录链接，不录制。</p></div>`;
+  dlg.oncancel = null;
+  dlg.showModal();
+}
+
+async function downloadCast(id) {
+  try {
+    const r = await fetch(`/v1/api/terminals/${id}/cast`, { headers: { Authorization: "Bearer " + S.token } });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a");
+    a.href = url; a.download = `${id}.cast`; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (e) { toast("下载失败：" + e.message); }
 }
 
 // ---------------------------------------------------------------- profiles
@@ -2183,8 +2374,11 @@ document.addEventListener("click", (ev) => {
   if (!ev.target.closest("#machine-pop, #machine-btn")) closeMachinePicker();
   if (!ev.target.closest("#chip-pop, [data-chip]")) $("#chip-pop")?.classList.add("hidden");
   if (!ev.target.closest("#mention-pop, #quick-form textarea")) $("#mention-pop")?.classList.add("hidden");
-  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename],[data-goal],[data-goal-new],[data-goal-edit],[data-goal-archive],[data-goal-task],[data-batch],[data-retry],[data-rename],[data-node-rename],[data-node-labels],[data-archive],[data-unarchive],[data-archive-group],[data-profile-edit],[data-profile-archive],[data-proj-instr],[data-goal-instr]");
+  const t = ev.target.closest("[data-action],[data-status],[data-session],[data-tab],[data-admin],[data-pick],[data-chip],[data-choice],[data-mention],[data-view],[data-fleet-status],[data-new-on],[data-ack],[data-resume],[data-machine-card],[data-project],[data-merge],[data-proj-rename],[data-goal],[data-goal-new],[data-goal-edit],[data-goal-archive],[data-goal-task],[data-batch],[data-retry],[data-rename],[data-node-rename],[data-node-labels],[data-archive],[data-unarchive],[data-archive-group],[data-profile-edit],[data-profile-archive],[data-proj-instr],[data-goal-instr],[data-login-node],[data-term-node],[data-term-history]");
   if (!t) return;
+  if (t.dataset.loginNode) return openTerminal(t.dataset.loginNode, "login", t.dataset.loginAgent);
+  if (t.dataset.termNode) return openTerminal(t.dataset.termNode, "shell");
+  if (t.dataset.termHistory) return terminalHistory(t.dataset.termHistory);
   if (t.dataset.profileEdit !== undefined) { profileEdit = t.dataset.profileEdit || null; return openAdmin("profiles"); }
   if (t.dataset.profileArchive) return toggleProfile(t.dataset.profileArchive);
   if (t.dataset.projInstr !== undefined) return saveInstructions("project");
@@ -2233,6 +2427,8 @@ document.addEventListener("click", (ev) => {
     case "multi-task": ev.preventDefault(); return openNewTask(true);
     case "close": return closeSession();
     case "interrupt": case "stop": case "resume": return sessionAction(t.dataset.action);
+    case "term-close": if (TERM) return closeTerminal(); return $("#dlg-term").close();
+    case "cast": return downloadCast(t.dataset.id);
     case "send": return sendFollowUp();
     case "copy": {
       const code = t.closest(".code")?.querySelector("code")?.textContent || "";
@@ -2442,7 +2638,9 @@ async function postJSON(path, body) {
   }
   return out;
 }
-async function scramLogin(user, pass) {
+// scramProof runs the client side of a SCRAM-SHA-256 exchange up to the
+// proof; check(serverSignature) then verifies the hub (mutual auth).
+async function scramProof(user, pass) {
   if (!window.isSecureContext || !crypto.subtle) throw new Error("当前连接不安全，浏览器禁用了加密接口：请用 https:// 地址访问");
   const cnonce = b64(crypto.getRandomValues(new Uint8Array(18))).replace(/\+/g, "-").replace(/\//g, "_");
   const ch = await postJSON("/v1/api/login/challenge", { username: user, client_nonce: cnonce });
@@ -2457,8 +2655,17 @@ async function scramLogin(user, pass) {
   const authMessage = `n=${user},r=${ch.nonce},s=${ch.salt},i=${ch.iterations}`;
   const sig = await hmacSHA256(storedKey, authMessage);
   const proof = clientKey.map((b, i) => b ^ sig[i]);
-  const res = await postJSON("/v1/api/login", { username: user, challenge_id: ch.challenge_id, client_proof: b64(proof) });
-  if (res.server_signature !== b64(await hmacSHA256(serverKey, authMessage))) throw new Error("服务端身份校验失败，已中止登录");
+  const expected = b64(await hmacSHA256(serverKey, authMessage));
+  return {
+    challenge_id: ch.challenge_id, client_proof: b64(proof),
+    check: (serverSig) => { if (serverSig !== expected) throw new Error("服务端身份校验失败，已中止"); },
+  };
+}
+
+async function scramLogin(user, pass) {
+  const p = await scramProof(user, pass);
+  const res = await postJSON("/v1/api/login", { username: user, challenge_id: p.challenge_id, client_proof: p.client_proof });
+  p.check(res.server_signature);
   return res.token;
 }
 

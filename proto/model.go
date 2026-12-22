@@ -123,6 +123,8 @@ type AgentInstall struct {
 	// at all still reports [].
 	Caps        []string `json:"caps"`
 	MaxAutonomy Autonomy `json:"max_autonomy,omitempty"` // full_auto when the agent cannot pause for approvals
+	// CanLogin: the agent has a login command the login wizard can run (V0.8).
+	CanLogin bool `json:"can_login,omitempty"`
 }
 
 // Lacks reports whether the install declares its capabilities and cap is

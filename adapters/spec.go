@@ -189,7 +189,15 @@ type specAdapter struct {
 func (a specAdapter) Kind() proto.AgentKind { return a.spec.Kind }
 
 func (a specAdapter) Info() Info {
-	return Info{Name: a.spec.Name, Driver: a.spec.Driver}
+	return Info{Name: a.spec.Name, Driver: a.spec.Driver, Login: a.spec.Login}
+}
+
+// LoginArgs returns an adapter's login command arguments, if it has one.
+func LoginArgs(a Adapter) []string {
+	if d, ok := a.(Describer); ok {
+		return d.Info().Login
+	}
+	return nil
 }
 
 func (a specAdapter) Capabilities() Capabilities {
@@ -228,6 +236,9 @@ func (a specAdapter) Close() error {
 type Info struct {
 	Name   string // display name; empty = the console's own label for the kind
 	Driver string // empty = native
+	// Login is the agent's own login command arguments (after the
+	// executable), run in a PTY by the login wizard (V0.8 §5.3).
+	Login []string
 }
 
 // Describer is implemented by adapters that report Info.
@@ -264,6 +275,7 @@ func Describe(a Adapter, inst *proto.AgentInstall) {
 		inst.Name = info.Name
 	}
 	inst.Driver = info.Driver
+	inst.CanLogin = len(info.Login) > 0
 	c := a.Capabilities()
 	inst.Caps = c.Caps()
 	if c.FullAutoOnly {

@@ -305,4 +305,23 @@ stateDiagram-v2
 | `rolled_back` | `idle` | done |
 | `failed` | `idle` | done |
 
+### Terminal
+
+A remote shell or an agent's login command in a PTY on a node. Best effort: it lives only while both the console and the node are connected; the close reason and exit code say how it ended (for a login: exit 0 = logged in).
+
+```mermaid
+stateDiagram-v2
+  [*] --> opening
+  opening --> open : node started the PTY
+  opening --> closed : refused by policy / failed to start / node offline
+  open --> closed : program exited / operator closed / idle 15 min / disconnected / login timeout
+  closed --> [*]
+```
+
+| From | To | Trigger |
+|---|---|---|
+| `opening` | `open` | node started the PTY |
+| `opening` | `closed` | refused by policy / failed to start / node offline |
+| `open` | `closed` | program exited / operator closed / idle 15 min / disconnected / login timeout |
+
 <!-- fsm:generated:end -->

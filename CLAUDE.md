@@ -9,7 +9,7 @@
 - 协议兼容规则见当前 `active` 的 `protocol.md` §1：新字段只能是可选字段；新增的可选消息或枚举值要靠能力协商开启；删除字段或改变语义要升 `ProtocolVersion`。
 - 状态变更一律经过 `Machine.Check`，不要直接给 state 字段赋值。
 - Hub 中任何 GUI 可见的实体变更，都必须在同一事务里写入 `changes` 表。
-- Daemon 只能写 `daemon.Paths` 下的目录：不能写项目目录，不能监听 TCP 端口，不能读取 Agent 的凭据文件。
+- Daemon 只能写 `daemon.Paths` 下的目录：不能写项目目录，不能监听 TCP 端口，不能读取 Agent 的凭据文件。V0.8 的远程终端（`allow_terminal`，默认关）和登录向导（`allow_agent_login`）以 daemon 用户身份运行操作者交互的程序，是由节点策略开关控制的显式例外；daemon 自己的代码仍不得直接写这些位置。
 - 不使用 CGO（三平台都要能静态交叉编译）。
 - daemon 与 runner 之间只通过 `daemon/ipc` 通信：Unix 用 AF_UNIX，Windows 用命名管道。Windows 上不要改回 AF_UNIX，实测不可用。
 - 改动 Hub、daemon 或 runner 的行为时，要同步更新 `e2e/e2e_test.go` 中对应的场景。测试二进制会自己充当 runner 进程，调试时用 `go test ./e2e -v` 查看日志。

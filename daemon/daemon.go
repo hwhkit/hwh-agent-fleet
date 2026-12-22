@@ -49,6 +49,7 @@ type Daemon struct {
 	observe   atomic.Bool
 	inv       atomic.Pointer[proto.InventoryBody] // cached; sent in hello.auth
 	invKick   chan struct{}                       // re-detect agents now (e.g. after a turn)
+	terms     *termManager                        // V0.8 login wizard and remote shell
 }
 
 // New loads an enrolled daemon's state from disk.
@@ -91,6 +92,7 @@ func New(opts Options) (*Daemon, error) {
 		return nil, err
 	}
 	d.conn = NewConnFSM(d.log, nil)
+	d.terms = newTermManager(d)
 	d.sm = newSessionManager(d)
 	return d, nil
 }
@@ -159,7 +161,14 @@ func (d *Daemon) emitErr(kind proto.EventKind, sessionID, commandID string, body
 }
 
 func (d *Daemon) capabilities() []proto.Capability {
-	return []proto.Capability{proto.CapGitSummary, proto.CapObserveSessions, proto.CapObserveTranscript, proto.CapProfile}
+	caps := []proto.Capability{proto.CapGitSummary, proto.CapObserveSessions, proto.CapObserveTranscript, proto.CapProfile}
+	if d.policy.AllowTerminal {
+		caps = append(caps, proto.CapTermAttach)
+	}
+	if d.policy.AgentLoginAllowed() {
+		caps = append(caps, proto.CapAgentLogin)
+	}
+	return caps
 }
 
 // InventoryRefresh is how often agent detection is re-run in the background.

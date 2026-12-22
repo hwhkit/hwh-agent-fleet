@@ -265,6 +265,8 @@ profile_assignments(profile_id, scope, scope_id)   -- scope: default | machine_g
 - 凭据只在节点在线时可用。离线排队的任务等上线后才拉取。
 - 每次下发写审计日志（哪个凭据、给了哪台机器的哪个会话），不记录值。
 
+> **实现时的调整（第 5 轮）**：登录向导做成终端的一种（`term.open{kind: login}`，能力 `term.login`），不另设 `agent.login` 命令和 `LoginMachine`：两者都是"在 PTY 里跑一个程序、实时转发"，合并后只有一套流控、审计和关闭逻辑；登录是否成功看退出码，随后 daemon 立即重新探测登录状态。登录向导默认允许（节点 `allow_agent_login` 可关），只能运行智能体定义里的登录命令；打开前同样需要二次验证；不录制（输出含登录链接）。
+
 **远程登录向导（方式 A）**
 
 1. 机器页的智能体条目显示"未登录 · 登录"（v0.7.1 已能识别未登录）。
@@ -365,7 +367,7 @@ profile_assignments(profile_id, scope, scope_id)   -- scope: default | machine_g
 | 2 ✅ | `feat/v0.8-acp-driver` | ACP 通用驱动（新建、续接、提示、更新、审批、取消），e2e 加一个假 ACP 智能体 | 假 ACP 智能体跑通审批往返与中断；用 Gemini CLI、OpenCode 实测一轮 |
 | 3 ✅（真实模型调用待有 key 后验证） | `feat/v0.8-pi-and-cli` | pi 原生驱动（RPC 模式）、命令行模板驱动 | pi 全自动任务跑通并能续接（若支持）；Aider 模板任务跑通 |
 | 4 ✅ | `feat/v0.8-profiles` | 配置档模型、分配、随命令下发、Claude / Codex / ACP / pi / 命令行注入、控制台配置档页、项目 / 目标说明 | 一份配置档套用到机器组后，两台机器上的 Claude 用同一模型和 MCP；改版本后下一回合生效 |
-| 5 | `feat/v0.8-login-terminal` | PTY（Unix / ConPTY）、登录向导、远程终端、二次验证、审计、兼容性测试与能力矩阵 | 在控制台完成一台机器的 `claude auth login`；终端未开启的机器上，按钮不出现且 API 拒绝 |
+| 5 ✅（文件面板 `fs.read/fs.write` 与逐工具兼容性测试顺延） | `feat/v0.8-login-terminal` | PTY（Unix / ConPTY）、登录向导、远程终端、二次验证、审计、兼容性测试与能力矩阵 | 在控制台完成一台机器的 `claude auth login`；终端未开启的机器上，按钮不出现且 API 拒绝 |
 | 6 | `feat/v0.8-secrets-handoff` | 凭据库、`secret.fetch`、文件面板、交接 | API Key 不出现在任何磁盘文件、日志或事件中（测试扫描）；交接到另一台机器后新会话带有摘要 |
 
 第 1–3 轮解决"接得进来"，第 4–6 轮解决"管得起来"。第 3 轮后可以先发 `v0.8.0-dev` 给少量机器试用。

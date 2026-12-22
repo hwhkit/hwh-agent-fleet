@@ -158,6 +158,8 @@ func (d *Daemon) connectOnce(ctx context.Context) (time.Duration, error) {
 	// --- streams
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	d.terms.setLink(l)
+	defer d.terms.setLink(nil)
 	errc := make(chan error, 2)
 	go func() { errc <- l.readLoop(ctx) }()
 	go func() { errc <- l.writeLoop(ctx, ok.ResumeEseq) }()
@@ -211,6 +213,8 @@ func (l *link) readLoop(ctx context.Context) error {
 			if err := l.send(ctx, proto.MsgPong, 0, 0, nil); err != nil {
 				return err
 			}
+		case proto.MsgTermOpen, proto.MsgTermInput, proto.MsgTermResize, proto.MsgTermAck, proto.MsgTermClose:
+			d.terms.handle(env) // V0.8; never blocks the read loop for long
 		default:
 		}
 	}

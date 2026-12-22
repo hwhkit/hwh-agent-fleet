@@ -232,6 +232,7 @@ type PruneResult struct {
 	IdempotencyKeys int64
 	EnrollTokens    int64
 	APITokens       int64
+	Terminals       int64 // V0.8 terminal sessions and recordings past their retention
 }
 
 // pruneBatch bounds how long one prune statement holds the (single)
@@ -270,6 +271,7 @@ func (s *SQLite) Prune(ctx context.Context, eventsBefore time.Time) (PruneResult
 		{`DELETE FROM idempotency_keys WHERE created_at < ?`, day, &r.IdempotencyKeys},
 		{`DELETE FROM enroll_tokens WHERE expires_at < ?`, time.Now().Add(-7 * 24 * time.Hour).UTC().Format(time.RFC3339Nano), &r.EnrollTokens},
 		{`DELETE FROM api_tokens WHERE revoked = 1 OR (expires_at IS NOT NULL AND expires_at < ?)`, day, &r.APITokens},
+		{`DELETE FROM terminal_sessions WHERE started_at < ?`, time.Now().Add(-proto.TermRetentionDays * 24 * time.Hour).UTC().Format(time.RFC3339Nano), &r.Terminals},
 	} {
 		res, err := s.db.ExecContext(ctx, q.sql, q.arg)
 		if err != nil {

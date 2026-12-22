@@ -26,7 +26,8 @@ const (
 	CapRPCGitDiff      Capability = "rpc.git_diff"
 	CapRPCFsList       Capability = "rpc.fs_list"
 	CapRPCTranscript   Capability = "rpc.transcript"
-	CapTermAttach      Capability = "term.attach"
+	CapTermAttach      Capability = "term.attach" // V0.8: remote shell (node policy allow_terminal)
+	CapAgentLogin      Capability = "term.login"  // V0.8: login wizard (node policy allow_agent_login)
 	CapSessionAdopt    Capability = "cmd.session_adopt"
 	CapSelfUpgrade     Capability = "cmd.node_upgrade"
 	CapObserveSessions Capability = "evt.session_discovered"
