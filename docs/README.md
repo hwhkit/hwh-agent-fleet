@@ -208,6 +208,7 @@ git push origin release/v0.1 v0.1.1
 | `feat/v0.8-login-terminal` | 工作分支 | `released` | V0.8 | 基于第 4 轮：第 5 轮，登录向导与远程终端 |
 | `feat/v0.8-secrets-handoff` | 工作分支 | `released` | V0.8 | 基于第 5 轮：第 6 轮，凭据下发、交接与文件面板；`v0.8.0-dev` → `v0.8.0-test` 打在这里 |
 | `release/v0.8` | 版本分支 | `active` | V0.8 | 正式版 `v0.8.0`；当前最新版本 |
+| `docs/v0.9-production-readiness` | 工作分支 | `active` | V0.9 | 基于 `v0.8.0`：生产就绪评估与 7 轮整改计划 |
 
 ---
 
@@ -224,6 +225,7 @@ git push origin release/v0.1 v0.1.1
 | **Design** | 状态机规范 | [designs/2026-12-13-m0-baseline-architecture/state-machines.md](designs/2026-12-13-m0-baseline-architecture/state-machines.md) | `active` | M0 | 7 个核心状态机（由 `cmd/fsmdoc` 从 `proto/states.go` 自动生成） |
 | **Design** | Adapter 与 Runner 契约 | [designs/2026-12-13-m0-baseline-architecture/adapters.md](designs/2026-12-13-m0-baseline-architecture/adapters.md) | `active` | M0 | Adapter 接口、runner 本地控制通道（AF_UNIX / Windows 命名管道）、各 Agent 映射（Claude 已按 2.1.302 验证） |
 | **Design** | M0.5 设计修订规格 | [designs/2026-12-13-m0.5-design-updates/design-updates.md](designs/2026-12-13-m0.5-design-updates/design-updates.md) | `archived` | M0.5 | 修订内容已在 V0.1–V0.4 合入基线与代码，留档备查 |
+| **Plan** | V0.9 生产就绪 | [plans/2026-12-23-v0.9-production-readiness/plan.md](plans/2026-12-23-v0.9-production-readiness/plan.md) | `active` | V0.9 | 现状评估（18 项问题，已复核）与 7 轮整改：节点边界、传输与认证、角色与审计、数据安全、可观测、规模、自动升级 |
 | **Plan** | V0.7 操作者体验迭代 | [plans/2026-12-13-v0.7-operator-ux-iterations/plan.md](plans/2026-12-13-v0.7-operator-ux-iterations/plan.md) | `done` | V0.7 | 5 轮 × 3 个痛点：总览、仓库、目标与批次、接入维护、降噪 |
 | **Plan** | V0.6 加固与发布 | [plans/2026-12-13-v0.6-hardening-and-release/plan.md](plans/2026-12-13-v0.6-hardening-and-release/plan.md) | `done` | V0.6 | 冗余清理、SCRAM 登录、网络与资源整改、Makefile、GitHub Release 自动发布、控制台重做 |
 | **Plan** | V0.5 开箱交付 | [plans/2026-12-13-v0.5-deployable-delivery/plan.md](plans/2026-12-13-v0.5-deployable-delivery/plan.md) | `done` | V0.5 | 账号密码登录、内置 HTTPS、观测会话对话同步、Windows 一键部署 |
@@ -250,6 +252,7 @@ git push origin release/v0.1 v0.1.1
   - [`designs/2026-12-13-m0-baseline-architecture/`](designs/2026-12-13-m0-baseline-architecture/architecture.md)：产出 M0 标准基线五份核心设计文档（架构、数据模型、协议 v1、状态机、Adapter 契约）。
   - [`designs/2026-12-13-m0.5-design-updates/`](designs/2026-12-13-m0.5-design-updates/design-updates.md)：产出 M0.5 详细设计修订案（区间推进防空洞死锁、两段式离线异步审批、WS 鉴权、三端进程隔离与 GUI 规格草案）。
 - **计划（Plans）**
+  - [`plans/2026-12-23-v0.9-production-readiness/`](plans/2026-12-23-v0.9-production-readiness/plan.md)：v0.8.0 之后的生产就绪评估；结论是还不算生产级，分 7 轮整改，附验收标准。
   - [`plans/2026-12-13-v0.7-operator-ux-iterations/`](plans/2026-12-13-v0.7-operator-ux-iterations/plan.md)：按操作者视角分 5 轮迭代，每轮 3 个痛点、一个小分支。
   - [`plans/2026-12-13-v0.6-hardening-and-release/`](plans/2026-12-13-v0.6-hardening-and-release/plan.md)：三轮迭代（冗余清理 → 网络与资源整改 → Makefile 与 GitHub Release），登录改为 SCRAM-SHA-256。
   - [`plans/2026-12-13-v0.5-deployable-delivery/`](plans/2026-12-13-v0.5-deployable-delivery/plan.md)：部署即可用——账号登录、HTTPS、本机对话同步，并在参考机器上完成部署验收。
