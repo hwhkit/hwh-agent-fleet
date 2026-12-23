@@ -8,7 +8,7 @@ milestone: V0.8
 
 # V0.8 设计：多智能体接入与远程环境管理
 
-> **状态：草案，待评审**。评审通过后改为 `active`，协议部分同步进当前生效的 [protocol.md](../2026-12-13-m0-baseline-architecture/protocol.md)，并按 §10 的轮次开小分支实现。
+> **状态：已实现，已发版 `v0.8.0`**（`release/v0.8`，基于 `feat/v0.8-secrets-handoff`）。协议部分已同步进 [protocol.md](../2026-12-13-m0-baseline-architecture/protocol.md)；推迟项见 §10 各轮说明。
 > **关联**：[Adapter 契约](../2026-12-13-m0-baseline-architecture/adapters.md)、[总体架构 §安全模型](../2026-12-13-m0-baseline-architecture/architecture.md)、[多机多仓库操作者体验评审](../../ideas/2026-12-13-fleet-operator-ux-review/review.md)。
 
 ## 一、背景与目标

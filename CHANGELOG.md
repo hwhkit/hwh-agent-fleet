@@ -2,7 +2,7 @@
 
 版本按 `vX.Y.0-dev` → `vX.Y.0-test` → `vX.Y.0` 三段发版，规则见 [docs/README.md §二](docs/README.md)。
 
-## v0.8.0（开发中）— 多智能体接入
+## v0.8.0 — 多智能体接入与远程环境管理
 
 设计见 [V0.8 设计](docs/designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md)。
 

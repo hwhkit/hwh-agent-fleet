@@ -182,7 +182,7 @@ git push origin release/v0.1 v0.1.1
 
 | 分支 | 类型 | 状态 | 基准 / 关联里程碑 | 说明 |
 |---|---|---|---|---|
-| `main` | 主干 | `active` | V0.7 | 与最新正式版一致；各版本按顺序快进合入 |
+| `main` | 主干 | `active` | V0.8 | 与最新正式版一致；各版本按顺序快进合入 |
 | `docs/merge-architecture-review` | 工作分支 | `merged` | M0.5 | 评审分支与 M1 的合并结果；已随 v0.4.0 进入 `main` |
 | `feat/v0.1` | 工作分支 | `released` | V0.1 | V0.1 开发线：`v0.1.0-dev` → `v0.1.0-test` |
 | `release/v0.1` | 版本分支 | `maintained` | V0.1 | 正式版 `v0.1.0`；只收补丁 |
@@ -199,14 +199,15 @@ git push origin release/v0.1 v0.1.1
 | `release/v0.6` | 版本分支 | `maintained` | V0.6 | 正式版 `v0.6.0`；只收补丁 |
 | `docs/v0.7-operator-ux-review` | 工作分支 | `released` | V0.7 | 基于 `v0.6.0`：多机多仓库操作者体验评审与迭代计划 |
 | `feat/ux1-fleet-overview` … `feat/ux5-focus` | 工作分支 | `released` | V0.7 | 5 轮迭代依次叠加；`v0.7.0-dev` → `v0.7.0-test` 打在 `feat/ux5-focus` |
-| `release/v0.7` | 版本分支 | `active` | V0.7 | 正式版 `v0.7.0`、补丁 `v0.7.1`（智能体登录状态）；当前最新版本 |
-| `docs/v0.8-agent-integration-design` | 工作分支 | `active` | V0.8 | 基于 `v0.7.1`：多智能体接入与远程环境管理设计 |
-| `feat/v0.8-agent-registry` | 工作分支 | `active` | V0.8 | 基于设计分支：第 1 轮，智能体登记、能力上报与按能力拦截 |
-| `feat/v0.8-acp-driver` | 工作分支 | `active` | V0.8 | 基于第 1 轮：第 2 轮，ACP 通用驱动 |
-| `feat/v0.8-pi-and-cli` | 工作分支 | `active` | V0.8 | 基于第 2 轮：第 3 轮，pi 原生驱动与命令行模板驱动 |
-| `feat/v0.8-profiles` | 工作分支 | `active` | V0.8 | 基于第 3 轮：第 4 轮，配置档与项目 / 目标说明 |
-| `feat/v0.8-login-terminal` | 工作分支 | `active` | V0.8 | 基于第 4 轮：第 5 轮，登录向导与远程终端 |
-| `feat/v0.8-secrets-handoff` | 工作分支 | `active` | V0.8 | 基于第 5 轮：第 6 轮，凭据下发、交接与文件面板 |
+| `release/v0.7` | 版本分支 | `maintained` | V0.7 | 正式版 `v0.7.0`、补丁 `v0.7.1`（智能体登录状态）；只收补丁 |
+| `docs/v0.8-agent-integration-design` | 工作分支 | `released` | V0.8 | 基于 `v0.7.1`：多智能体接入与远程环境管理设计 |
+| `feat/v0.8-agent-registry` | 工作分支 | `released` | V0.8 | 基于设计分支：第 1 轮，智能体登记、能力上报与按能力拦截 |
+| `feat/v0.8-acp-driver` | 工作分支 | `released` | V0.8 | 基于第 1 轮：第 2 轮，ACP 通用驱动 |
+| `feat/v0.8-pi-and-cli` | 工作分支 | `released` | V0.8 | 基于第 2 轮：第 3 轮，pi 原生驱动与命令行模板驱动 |
+| `feat/v0.8-profiles` | 工作分支 | `released` | V0.8 | 基于第 3 轮：第 4 轮，配置档与项目 / 目标说明 |
+| `feat/v0.8-login-terminal` | 工作分支 | `released` | V0.8 | 基于第 4 轮：第 5 轮，登录向导与远程终端 |
+| `feat/v0.8-secrets-handoff` | 工作分支 | `released` | V0.8 | 基于第 5 轮：第 6 轮，凭据下发、交接与文件面板；`v0.8.0-dev` → `v0.8.0-test` 打在这里 |
+| `release/v0.8` | 版本分支 | `active` | V0.8 | 正式版 `v0.8.0`；当前最新版本 |
 
 ---
 
@@ -238,7 +239,7 @@ git push origin release/v0.1 v0.1.1
 
 ### 2026-12-22
 - **设计（Designs）**
-  - [`designs/2026-12-22-v0.8-agent-integration-and-remote-env/`](designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md)：接入 pi、Gemini CLI、OpenCode、Aider 等更多智能体（原生 / ACP / 命令行模板三档驱动），以及在桌面端管理远端智能体环境（配置档、凭据、登录向导、远程终端、交接）。按推荐默认值开工，第 1 轮（`feat/v0.8-agent-registry`）、第 2 轮（`feat/v0.8-acp-driver`，OpenCode 实测通过）、第 3 轮（`feat/v0.8-pi-and-cli`）、第 4 轮（`feat/v0.8-profiles`）、第 5 轮（`feat/v0.8-login-terminal`）、第 6 轮（`feat/v0.8-secrets-handoff`）已完成。
+  - [`designs/2026-12-22-v0.8-agent-integration-and-remote-env/`](designs/2026-12-22-v0.8-agent-integration-and-remote-env/design.md)：接入 pi、Gemini CLI、OpenCode、Aider 等更多智能体（原生 / ACP / 命令行模板三档驱动），以及在桌面端管理远端智能体环境（配置档、凭据、登录向导、远程终端、交接）。按推荐默认值开工，第 1 轮（`feat/v0.8-agent-registry`）、第 2 轮（`feat/v0.8-acp-driver`，OpenCode 实测通过）、第 3 轮（`feat/v0.8-pi-and-cli`）、第 4 轮（`feat/v0.8-profiles`）、第 5 轮（`feat/v0.8-login-terminal`）、第 6 轮（`feat/v0.8-secrets-handoff`）已完成，已发版 `v0.8.0`。
 
 ### 2026-12-13
 - **想法（Ideas）**
